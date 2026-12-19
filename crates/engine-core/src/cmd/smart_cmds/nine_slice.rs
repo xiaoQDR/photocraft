@@ -17,6 +17,8 @@ struct Request {
     margins: NineSlice,
     width: u32,
     height: u32,
+    #[serde(default)]
+    offset: [f64; 2],
 }
 
 fn validate_layer(layer: &Layer) -> Result<()> {
@@ -30,6 +32,9 @@ pub(super) fn apply(session: &mut Session, params: &Value) -> Result<Value> {
     let req: Request = serde_json::from_value(params.clone()).map_err(|err| bad(COMMAND, err.to_string()))?;
     if req.width == 0 || req.height == 0 || u64::from(req.width) * u64::from(req.height) > 16_000_000 || req.width > 16_384 || req.height > 16_384 {
         return Err(bad(COMMAND, "target must be between 1 and 16384 px per side and at most 16 megapixels"));
+    }
+    if req.offset.iter().any(|d| !d.is_finite() || d.abs() > f64::from(1 << 20)) {
+        return Err(bad(COMMAND, "invalid placement offset"));
     }
     let id = layer_param(session, params)?;
     let doc = &session.active().ok_or(EngineError::NoDocument)?.doc;
@@ -55,8 +60,12 @@ pub(super) fn apply(session: &mut Session, params: &Value) -> Result<Value> {
             let bounds = source_box(doc, smart(doc, id)?).ok_or_else(|| other("the smart object's source could not be read"))?;
             let mesh = placement_mesh(bounds, [f64::from(width) / sx, f64::from(height) / sy], req.margins)
                 .ok_or_else(|| bad(COMMAND, "both the source and target must have a nonempty centre inside the four margins"))?;
-            let warp = Warp::custom(mesh, bounds);
-            smart_mut(doc, id)?.warp = (!warp.is_identity()).then_some(warp);
+            let sm = smart_mut(doc, id)?;
+            // Keep the mesh even at the original dimensions: its split lines opt into subsequent
+            // Nine-Slice drags, and remain available when the document is opened again.
+            sm.warp = Some(Warp::custom(mesh, bounds));
+            sm.transform.m[4] += req.offset[0];
+            sm.transform.m[5] += req.offset[1];
             refresh_or_fail_in(doc, id, ctx)
         },
         move |()| json!({"layer": id.0, "width": width, "height": height}),

@@ -232,7 +232,8 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     }
     // Use the same Free Transform frame as the multi-layer and rect-less engine routes.
     // The ordinary ink check above still handles empty layers and the independent preview path.
-    let b = photocraft_engine::transform_cmds::transform_frame_of(&doc, &[id]);
+    let nine = (!frame_only && !fit_unfiltered_pixels).then(|| super::nine_slice::NineDrag::of(layer)).flatten();
+    let b = nine.map_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&doc, &[id]), |n| n.texture_rect());
     // A paragraph's letters can draw outside its text box (descenders, accents): the preview image
     // covers the box joined with them (`prepare_layer`), and the box's transform carries that area.
     let texture = b.union(&ink);
@@ -266,7 +267,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     }
     // A smart object's box frames its own bounds, so it reopens on the object as placed. Its
     // pixels move whole, so no selection lifts any.
-    let placed = if frame_only {
+    let placed = if frame_only || nine.is_some() {
         None
     } else if fit_unfiltered_pixels {
         photocraft_engine::smart_cmds::with_source_context(document_path.as_deref(), authorize, || placed_of(&doc, layer, b))
@@ -287,7 +288,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         });
         moving_area = moving_area.max(unfiltered_area);
     }
-    let rect = [b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64];
+    let rect = nine.map_or([b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64], |n| [n.frame.x0, n.frame.y0, n.frame.x1, n.frame.y1]);
     let session_box = match &placed {
         Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
         None => open_session(app, rect, allow, warp_ok),
@@ -331,6 +332,8 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
             LayerPreview::Frame
         } else if fit_unfiltered_pixels {
             LayerPreview::Unfiltered
+        } else if nine.is_some() {
+            LayerPreview::NineSlice
         } else {
             LayerPreview::Cached
         };

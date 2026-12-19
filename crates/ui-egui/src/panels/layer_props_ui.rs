@@ -626,7 +626,11 @@ fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId,
 /// A compact, opt-in resize panel that leaves the original linked or embedded source alone.
 fn smart_nine_slice(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, smart: &photocraft_doc::SmartObject) {
     const COMMAND: &str = "layer.smartObjects.nineSlice";
-    let key = ui.scope_id().with(("nine-slice", id.0));
+    let stored = smart.warp.as_ref().and_then(photocraft_algo::nine_slice::placement_settings);
+    // A successful Ctrl+T resize changes this key, so the panel reflects the new dimensions
+    // instead of keeping a stale draft from before the drag.
+    let signature = stored.map(|(m, [w, h])| (m.left, m.right, m.top, m.bottom, (w * smart.transform.m[0]).to_bits(), (h * smart.transform.m[3]).to_bits()));
+    let key = ui.scope_id().with(("nine-slice", id.0, signature));
     let size = smart
         .source_size
         .or_else(|| {
@@ -639,7 +643,7 @@ fn smart_nine_slice(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, sma
     let mut values = ui.data(|d| d.get_temp::<[u32; 6]>(key)).unwrap_or_else(|| {
         let [sx, _, _, sy, _, _] = smart.transform.m;
         let px = |v: f64| (v.round() as u32).clamp(1, 16_384);
-        if let Some((margins, [w, h])) = smart.warp.as_ref().and_then(photocraft_algo::nine_slice::placement_settings) {
+        if let Some((margins, [w, h])) = stored {
             [margins.left, margins.right, margins.top, margins.bottom, px(w * sx), px(h * sy)]
         } else {
             [0, 0, 0, 0, px(f64::from(size.width) * sx), px(f64::from(size.height) * sy)]

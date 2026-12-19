@@ -30,6 +30,7 @@ pub(crate) use begin::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVE
 mod commit;
 mod draw;
 pub(crate) use draw::committed_columns;
+mod nine_slice;
 mod options_bar;
 mod preview;
 mod sharp_type;

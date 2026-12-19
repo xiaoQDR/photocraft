@@ -595,6 +595,32 @@ fn begin_and_commit_through_the_engine() {
     assert!(app.ui.transform.is_none() && app.transform_preview.is_none());
 }
 
+#[test]
+fn free_transform_left_edge_reuses_nine_slice_and_undo_restores_one_smart_layer() {
+    let mut app = app_with_square(200, photocraft_geom::Rect::new(20, 20, 60, 60));
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.nineSlice", json!({"left":8,"right":10,"top":7,"bottom":9,"width":80,"height":60})).unwrap();
+    let before = active_smart(&app);
+    let layers = app.session.active().unwrap().doc.layers.len();
+    let ctx = app.ctx().clone();
+    begin(&mut app, &ctx).unwrap();
+    let [x, y, right, bottom] = rect_of(open(&app));
+    assert!((right - x - 80.).abs() < 1e-6 && (bottom - y - 60.).abs() < 1e-6);
+    let q = [[x - 20., y], [right, y], [right, bottom], [x - 20., bottom]];
+    set_quad(&mut app, q);
+    commit(&mut app);
+    assert!(app.ui.transform.is_none());
+    let after = active_smart(&app);
+    let (margins, target) = photocraft_algo::nine_slice::placement_settings(after.warp.as_ref().unwrap()).unwrap();
+    assert_eq!([margins.left, margins.right, margins.top, margins.bottom], [8, 10, 7, 9]);
+    assert!((target[0] * after.transform.m[0] - 100.).abs() < 1e-6);
+    assert!((after.transform.m[4] - before.transform.m[4] + 20.).abs() < 1e-6);
+    assert_eq!(after.source, before.source);
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(active_smart(&app).warp, before.warp);
+}
+
 /// A commit the engine refuses (here a collapsed box; a result over the pixel budget, #3773, is
 /// refused the same way) shows the reason and keeps the box open, unchanged; picking another
 /// tool then ends it.

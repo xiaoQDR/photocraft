@@ -51,6 +51,16 @@ pub fn commit(app: &mut PhotocraftApp) {
         .as_ref()
         .and_then(|pv| super::held_warp(&t, pv))
         .map(|warp| (t.session.rect(), *t.session.state(), t.session.interpolation(), Some(SessionWarp::new(warp, false))));
+    let nine = app
+        .session
+        .active()
+        .and_then(|st| st.doc.layer(LayerId(t.layer)))
+        .and_then(|layer| super::nine_slice::NineDrag::for_transform(&t, layer))
+        .filter(|_| held.is_none() && !preview.as_ref().and_then(|pv| pv.clip.as_ref()).is_some_and(|c| c.grouped()))
+        .and_then(|n| {
+            let r = n.resize_current(t.session.quad())?;
+            Some(n.params(t.layer, r))
+        });
     let result = match t.session.commit() {
         TransformRequest::Apply(result) if !untouched => Some((result.rect, result.state, result.interpolation, result.warp)),
         TransformRequest::CloseUntouched => source_box_result,
@@ -136,6 +146,8 @@ pub fn commit(app: &mut PhotocraftApp) {
     let made = t.made;
     let r = if let Some(options) = &t.content_aware {
         crate::cas_transform::commit(app, &t, options)
+    } else if let Some(params) = nine {
+        app.run("layer.smartObjects.nineSlice", params)
     } else if let Some(w) = &warp {
         // The warp's bounds are the frame it was built over (a stored smart warp's, or Warp Text's).
         let mut p = json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation});

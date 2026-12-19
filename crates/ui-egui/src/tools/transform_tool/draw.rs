@@ -85,6 +85,27 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
     }
+    let edits = if let Some(nine) = app.ui.transform.as_ref().and_then(|t| {
+        let layer = app.session.active()?.doc.layer(LayerId(t.layer))?;
+        if app.transform_preview.as_ref()?.clip.as_ref().is_some_and(|c| c.grouped()) {
+            return None;
+        }
+        super::nine_slice::NineDrag::for_transform(t, layer)
+    }) {
+        edits
+            .into_iter()
+            .map(|edit| match edit {
+                TransformEdit::Box(event) => TransformEdit::Box(event.map(|state| nine.clamp_box(state))),
+                TransformEdit::Fields(event) => TransformEdit::Fields(event.map(|mut row| {
+                    row.state = nine.clamp_box(row.state);
+                    row
+                })),
+                other => other,
+            })
+            .collect()
+    } else {
+        edits
+    };
     let mut need_warp = false;
     if let Some(t) = app.ui.transform.as_mut() {
         let had_warp = t.session.warp().is_some();
@@ -273,6 +294,18 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         let b = w.bounds;
         (SessionWarp::new(w, false).mesh, Rect::new(b[0], b[1], b[2], b[3]))
     });
+    let nine = app
+        .session
+        .active()
+        .and_then(|st| st.doc.layer(LayerId(t.layer)))
+        .and_then(|layer| super::nine_slice::NineDrag::for_transform(t, layer))
+        .filter(|_| held.is_none() && pv.styled.is_none() && !pv.clip.as_ref().is_some_and(|c| c.grouped()) && pv.other_texels.is_none())
+        .and_then(|n| {
+            let size = n.resize_current(t.session.quad())?;
+            let b = pv.texture_rect.unwrap_or_else(|| n.texture_rect());
+            let frame = pv.texture_frame.unwrap_or(Rect::new(f64::from(b.x0), f64::from(b.y0), f64::from(b.x1), f64::from(b.y1)));
+            Some((SessionWarp::new(n.preview(size, frame), false).mesh, frame))
+        });
     let source = composited(app).filter(|_| boxed && pv.styled.is_some() && held.is_none());
     let (map, textures) = match t.session.warp() {
         Some(w) => (PreviewMap::mesh(&w.mesh, t.session.rect()), &pv.textures),
@@ -280,6 +313,7 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
         None if let Some((mesh, frame)) = &held => {
             (PreviewMap::mesh(mesh, *frame), pv.other_texels.as_ref().filter(|o| !o.stored_warp).map_or(&pv.textures, |o| &o.texture))
         }
+        None if let Some((mesh, frame)) = &nine => (PreviewMap::mesh(mesh, *frame), &pv.textures),
         None => {
             let live = pv.content_aware.as_ref().filter(|_| source.is_none()).and_then(|live| live.shown(t)).map(|(textures, _)| textures);
             (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))

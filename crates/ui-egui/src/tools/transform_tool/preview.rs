@@ -240,6 +240,7 @@ pub(super) enum LayerPreview {
     Frame,
     Cached,
     Unfiltered,
+    NineSlice,
 }
 
 pub(super) fn prepare_layer(
@@ -293,7 +294,8 @@ pub(super) fn prepare_layer(
         });
     let whole = lifted.is_none();
     // Texels read bare (no style, opacity or fill) for the composite that lays those on itself.
-    let bare = whole && bare_texels(doc, id, clip.as_ref());
+    let nine = matches!(mode, LayerPreview::NineSlice) && !clip.as_ref().is_some_and(|c| c.grouped());
+    let bare = !nine && whole && bare_texels(doc, id, clip.as_ref());
     // An unlinked mask stays in place while the layer moves: the composite clips the moved
     // pixels with it in document space (#4560).
     let styled = bare || (whole && crate::transform_fx::has_placed_mask(layer));
@@ -302,7 +304,15 @@ pub(super) fn prepare_layer(
     check_cancel(canceled)?;
     // A paragraph's frame is its text box, but its letters can draw outside it (descenders,
     // accents): the image covers both, and the frame's transform carries that area (`texture_quad`).
-    let texture = if matches!(layer.content, LayerContent::Text(_)) { b.union(&photocraft_engine::transform_cmds::content_frame(doc, layer)) } else { b };
+    let texture = if nine {
+        // Keep the effect-bearing snapshot on screen during the drag. The final geometry is
+        // rendered from its source and gets the actual layer effects at the committed size.
+        photocraft_compose::change_bounds(layer, canvas).map_or(b, |r| b.union(&r))
+    } else if matches!(layer.content, LayerContent::Text(_)) {
+        b.union(&photocraft_engine::transform_cmds::content_frame(doc, layer))
+    } else {
+        b
+    };
     let ((image, uv), bounds) =
         moving_preview_image(doc, id, lifted.as_ref(), texture, max_side, Flat::box_phase(bare, styled), matches!(mode, LayerPreview::Unfiltered));
     if bounds.is_empty() {
