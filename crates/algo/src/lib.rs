@@ -76,6 +76,7 @@ pub mod remove;
 mod render;
 pub mod render2;
 pub mod resample;
+pub mod nine_slice;
 pub mod retouch;
 pub mod scancrop;
 pub mod seam;
