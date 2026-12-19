@@ -147,8 +147,42 @@ pub(crate) fn begin_from_controls(app: &mut PhotocraftApp, ctx: &egui::Context) 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Entry {
     Command,
+    NineSlice,
     Controls,
     Frame,
+}
+
+pub(crate) fn nine_slice_available(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(id) = st.active_layer else { return false };
+    app.ui.transform.is_none()
+        && app.transform_preparing.is_none()
+        && app.session.active_job().is_none()
+        && !app.dialog_open()
+        && st.doc.selection.is_none()
+        && photocraft_engine::float_cmds::floating(st).is_none()
+        && crate::canvas::paint_target(app) == json!("pixels")
+        && crate::vector_ui::free_transform_path(app).is_none()
+        && photocraft_engine::transform_cmds::box_targets(&st.doc, &photocraft_engine::transform_cmds::selection_targets(st)) == [id]
+        && !photocraft_engine::transform_cmds::locked_for_transform(&st.doc, id)
+        && !super::clip::ClipPreview::has_group(&st.doc, id)
+        && app.session.is_enabled("layer.smartObjects.nineSlice")
+        && st.doc.layer(id).is_some_and(|layer| {
+            super::nine_slice::NineDrag::of(layer).is_some() && matches!(&layer.content, LayerContent::Smart(smart) if !has_rendered_smart_filters(smart))
+        })
+}
+
+pub(crate) fn begin_nine_slice(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
+    if !nine_slice_available(app) {
+        return Err(crate::layer_props_ui::nine_words(
+            "Select one unlocked, unrotated smart object with Nine-Slice enabled, and deselect any pixel selection.",
+            "请选中一个未锁定、未旋转且已启用九宫的智能对象，并取消像素选区。",
+        )
+        .into());
+    }
+    begin_with(app, ctx, Entry::NineSlice)?;
+    super::apply_menu_mode(app, ctx, craft::behavior::geometry::TransformMode::Scale);
+    Ok(())
 }
 
 fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Result<(), String> {
@@ -182,8 +216,10 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         return begin_several(app, ctx, doc, id, targets, entry);
     }
     let mut layer = doc.layer(id).ok_or("no layer")?;
-    let frame_only =
-        app.ui.tool == crate::state::Tool::Frame && layer.frame.is_some() && crate::frame_tool::target(app, layer) == crate::frame_tool::Target::Frame;
+    let frame_only = entry != Entry::NineSlice
+        && app.ui.tool == crate::state::Tool::Frame
+        && layer.frame.is_some()
+        && crate::frame_tool::target(app, layer) == crate::frame_tool::Target::Frame;
     if photocraft_engine::transform_cmds::locked_for_transform(&doc, id) {
         // Photoshop refuses before the box opens rather than when it is committed (#2585).
         crate::dialogs::alerts::alert(app, tl!(LOCKED));
@@ -232,7 +268,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     }
     // Use the same Free Transform frame as the multi-layer and rect-less engine routes.
     // The ordinary ink check above still handles empty layers and the independent preview path.
-    let nine = (!frame_only && !fit_unfiltered_pixels).then(|| super::nine_slice::NineDrag::of(layer)).flatten();
+    let nine = (entry == Entry::NineSlice).then(|| super::nine_slice::NineDrag::of(layer)).flatten();
     let b = nine.map_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&doc, &[id]), |n| n.texture_rect());
     // A paragraph's letters can draw outside its text box (descenders, accents): the preview image
     // covers the box joined with them (`prepare_layer`), and the box's transform carries that area.
@@ -259,6 +295,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
             content_aware: None,
             placed: None,
             free_transform_warp: false,
+            nine_slice: false,
             canvas_focus_pending: true,
         });
         let selected = selected_now(app);
@@ -276,7 +313,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     };
     let session = app.ui.alloc_id();
     let allow = type_allow(photocraft_engine::transform_cmds::holds_type(layer));
-    let warp_ok = !frame_only && !matches!(layer.content, LayerContent::Group(_));
+    let warp_ok = nine.is_none() && !frame_only && !matches!(layer.content, LayerContent::Group(_));
     let mut moving_area = texture.size().area();
     // A filter can leave a tiny cached result over a large source. Use the placed source's
     // footprint when known. Otherwise let the worker discover it.
@@ -298,7 +335,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     let embedded = !frame_only && matches!(&layer.content, LayerContent::Smart(sm) if matches!(sm.source, photocraft_doc::SmartSource::Embedded { .. }));
     let transform = FreeTransform {
         warp_opening: None,
-        session: session_box.placement_menu(embedded),
+        session: session_box.placement_menu(embedded && nine.is_none()),
         id: session,
         layer: id.0,
         layers: Vec::new(),
@@ -309,6 +346,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         content_aware: None,
         placed: placed.map(|(_, _, p)| p),
         free_transform_warp: false,
+        nine_slice: nine.is_some(),
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -318,7 +356,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
     // Frame and Controls do not need a size estimate before opening their session. In particular,
     // Frame's covering bounds can require scanning uncached raster content.
     let (plan, big) = match entry {
-        Entry::Command => {
+        Entry::Command | Entry::NineSlice => {
             let plan = AbovePlan::new(&doc, id);
             let clipping_area = super::clip::ClipPreview::area(&doc, id);
             let big = plan.area().saturating_add(moving_area).saturating_add(clipping_area) >= PREPARE_IN_BACKGROUND_PX;
@@ -532,6 +570,7 @@ fn begin_several(app: &mut PhotocraftApp, ctx: &egui::Context, doc: Arc<Document
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        nine_slice: false,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -731,6 +770,7 @@ pub(crate) fn begin_content_aware(
         content_aware: Some(Default::default()),
         placed: None,
         free_transform_warp: false,
+        nine_slice: false,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -821,6 +861,7 @@ fn begin_lone(
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        nine_slice: false,
         canvas_focus_pending: true,
     };
     let max_side = texture_limit(app, ctx);
@@ -896,6 +937,7 @@ fn open_path_box(app: &mut PhotocraftApp, params: serde_json::Value, path: photo
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        nine_slice: false,
         canvas_focus_pending: false,
     });
     Ok(())
@@ -960,6 +1002,7 @@ pub fn begin_selection(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Result<
         content_aware: None,
         placed: None,
         free_transform_warp: false,
+        nine_slice: false,
         canvas_focus_pending: false,
     });
     Ok(())

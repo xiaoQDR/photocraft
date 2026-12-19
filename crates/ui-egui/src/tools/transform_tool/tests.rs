@@ -596,14 +596,14 @@ fn begin_and_commit_through_the_engine() {
 }
 
 #[test]
-fn free_transform_left_edge_reuses_nine_slice_and_undo_restores_one_smart_layer() {
+fn nine_slice_left_edge_preserves_margins_and_undo_restores_one_smart_layer() {
     let mut app = app_with_square(200, photocraft_geom::Rect::new(20, 20, 60, 60));
     app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.run("layer.smartObjects.nineSlice", json!({"left":8,"right":10,"top":7,"bottom":9,"width":80,"height":60})).unwrap();
     let before = active_smart(&app);
     let layers = app.session.active().unwrap().doc.layers.len();
     let ctx = app.ctx().clone();
-    begin(&mut app, &ctx).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "edit.nineSliceTransform", json!({})).unwrap();
     let [x, y, right, bottom] = rect_of(open(&app));
     assert!((right - x - 80.).abs() < 1e-6 && (bottom - y - 60.).abs() < 1e-6);
     let q = [[x - 20., y], [right, y], [right, bottom], [x - 20., bottom]];
@@ -624,7 +624,7 @@ fn free_transform_left_edge_reuses_nine_slice_and_undo_restores_one_smart_layer(
 /// Drive the same menu and physical canvas gestures as the interactive editor, rather than
 /// assigning a quad directly. A horizontal side drag must not scale the height.
 #[test]
-fn free_transform_nine_slice_drag_updates_the_box_and_commits() {
+fn nine_slice_menu_drag_updates_the_box_and_commits() {
     use crate::canvas::testing::{key, move_to, press, release, shown};
     use egui::Modifiers;
 
@@ -635,8 +635,10 @@ fn free_transform_nine_slice_drag_updates_the_box_and_commits() {
     app.ui.view.show.smart_guides = false;
     app.ui.panels.context_task_bar = false;
     let ctx = app.ctx().clone();
-    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "edit.nineSliceTransform", json!({})).unwrap();
     shown(&mut app);
+    assert!(open(&app).nine_slice);
+    assert!(!crate::menus::is_enabled(&app, "edit.freeTransform"));
     let [left, top, right, bottom] = rect_of(open(&app));
     let y = top + (bottom - top) * 0.35;
     let from = [right, y];
@@ -655,6 +657,10 @@ fn free_transform_nine_slice_drag_updates_the_box_and_commits() {
     assert_eq!([margins.left, margins.right, margins.top, margins.bottom], [16, 18, 14, 14]);
     assert!((target[0] * smart.transform.m[0] - 162.).abs() <= 1.0);
     assert!((target[1] * smart.transform.m[3] - 100.).abs() < 1e-6);
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    assert!(!open(&app).nine_slice, "Ctrl+T still opens the ordinary box on a nine-slice object");
+    super::cancel(&mut app);
+    assert_eq!(active_smart(&app).warp, smart.warp, "cancelling does not change the saved guides");
 }
 
 /// A commit the engine refuses (here a collapsed box; a result over the pixel budget, #3773, is

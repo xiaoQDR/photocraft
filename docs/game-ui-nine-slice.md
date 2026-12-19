@@ -1,12 +1,20 @@
-# Nine-Slice Resize
+# Nine-Slice Transform (Game UI branch)
 
-1. Place a bitmap or layered PSD as an embedded or linked Smart Object and select its image thumbnail.
-2. Open the **Properties** panel and expand **Nine-Slice Resize**.
-3. Choose **Edit Guides on Canvas** and drag the four guide lines to partition the corners. Enter target width and height only if you need a precise output size.
-4. Choose **Apply Nine-Slice**. After applying it once, you can also select the same layer, press **Ctrl+T** (**Cmd+T** on Mac; on the Web use the **Free Transform** button or **Edit → Free Transform**, because the browser may reserve the shortcut), drag a side or corner, then press Enter to apply or Esc to cancel. A side drag keeps the opposite side fixed. Dragging past the borders stops at the smallest legal centre instead of flipping the artwork.
+Select one unrotated, unflipped smart object without a layer mask, smart filter
+mask or clipping group. In Properties → Nine-Slice, drag the four lines in
+the square to define margins in original source pixels. The shaded corners
+show what will keep its size. Check **Enable Nine-Slice**; there is no Apply button.
+The setting is per smart object and is saved with the document. While enabled,
+releasing a guide saves that edit as one undo step. The editor prevents crossed
+guides and changes that would leave no stretchable centre.
 
-The resize is evaluated from the original source each time. It keeps the top-left anchor and current placement scale: corner patches only translate, the edges stretch along one axis, and the centre changes along both. The panel replaces the object's existing warp; it does not edit the source file nor create new layers. Undo restores the prior placement. The normal layer-effects pipeline runs on the new shape.
+Choose **Edit → Nine-Slice Transform** or the same button in Properties.
+Drag the frame sides or corners to resize; Enter / Done commits and Esc /
+Cancel discards. Ordinary **Ctrl+T** is still ordinary Free Transform. It does
+not use the special fixed-corner resize. Turning off the checkbox removes only
+the nine-slice warp and returns to ordinary scaling at the same outer size and
+position. This change is undoable. No pixel layers are created, and the source
+remains an embedded or linked smart object.
 
-PhotoCraft stores this as a piecewise-affine split warp and recovers the panel values when opening a saved PhotoCraft document. A linked file retains its path; updating same-size linked art uses the existing link refresh workflow. If the dimensions of the linked source change, re-enter the margins and apply the resize again. The browser is best tested with embedded artwork; desktop paths depend on the host filesystem. Nine-Slice Resize currently refuses rotated, flipped, perspective and masked objects rather than guessing how their borders should behave.
-
-Nine-slice drag covers axis-aligned scaling of a single, unmasked smart object outside clipping groups; the other transform modes keep their existing behavior. The live preview reuses the current layer texture, including baked border artwork. Commit re-renders from the original source and reapplies layer effects. The canvas guide labels report source pixels and do not draw into the document. Standard PSD export uses the editor's existing smart-object warp pipeline; Photoshop interoperability must be checked separately.
+PhotoCraft stores the feature as a piecewise smart-object warp. A Photoshop
+save/reopen is not a promise that Photoshop implements nine-slice Ctrl+T.

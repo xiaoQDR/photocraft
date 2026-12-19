@@ -395,7 +395,6 @@ fn colours(app: &PhotocraftApp) -> [u32; 8] {
 fn previews(app: &PhotocraftApp) -> u64 {
     let shown = (
         crate::transform_tool::preview_ready(app),
-        app.ui.nine_slice_draft.filter(|draft| draft.guides_visible()),
         adjustment_preview(app),
         crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),

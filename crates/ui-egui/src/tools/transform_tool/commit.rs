@@ -61,6 +61,9 @@ pub fn commit(app: &mut PhotocraftApp) {
             let r = n.resize_current(t.session.quad())?;
             Some(n.params(t.layer, r))
         });
+    if t.nine_slice && !untouched && nine.is_none() {
+        return keep_open(app, t, preview, "Nine-Slice Transform needs a valid rectangle".into());
+    }
     let result = match t.session.commit() {
         TransformRequest::Apply(result) if !untouched => Some((result.rect, result.state, result.interpolation, result.warp)),
         TransformRequest::CloseUntouched => source_box_result,

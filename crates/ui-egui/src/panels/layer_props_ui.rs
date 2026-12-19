@@ -625,8 +625,8 @@ fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId,
 
 #[path = "nine_slice_guides.rs"]
 mod nine_slice_guides;
-pub(crate) use nine_slice_guides::{NineSliceDraft, show_nine_slice_guides};
 use nine_slice_guides::smart_nine_slice;
+pub(crate) use nine_slice_guides::{NineSliceDraft, nine_words};
 
 /// The Align and Distribute section: the framework's align bar. The align commands are app commands
 /// that `crate::align_bar` states and runs, so the section only shows the bar.

@@ -1,4 +1,4 @@
-//! Free Transform's axis-aligned resize of a Nine-Slice smart object.
+//! Geometry for the dedicated Nine-Slice Transform command.
 
 use craft::behavior::geometry::TransformMode;
 use craft::behavior::kurbo::{Point, Rect};
@@ -49,7 +49,8 @@ impl NineDrag {
     }
 
     pub(super) fn for_transform(t: &FreeTransform, layer: &Layer) -> Option<Self> {
-        (t.layers.is_empty()
+        (t.nine_slice
+            && t.layers.is_empty()
             && !t.selection
             && t.target.is_none()
             && t.path.is_none()

@@ -76,6 +76,9 @@ pub(crate) struct Rendered {
 }
 
 impl ClipPreview {
+    pub(super) fn has_group(doc: &Document, id: LayerId) -> bool {
+        members(doc, id).is_some()
+    }
     /// The clipping group the layer `id` of `doc` moves in, when it moves whole; its texels cover
     /// `frame`.
     pub(super) fn of(doc: &Document, id: LayerId, frame: Rect, max_side: usize) -> Self {

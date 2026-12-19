@@ -539,7 +539,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.smartObjects.nineSlice",
             "Nine-Slice Resize",
             &[],
-            r##"{"layer":id?,"left":u32,"right":u32,"top":u32,"bottom":u32,"width":u32,"height":u32,"offset":[x,y]?} — margins in source pixels, target size and optional position delta in document pixels"##,
+            r##"{"layer":id?,"left":u32,"right":u32,"top":u32,"bottom":u32,"width":u32,"height":u32,"offset":[x,y]?,"enabled":true?} or {"layer":id?,"enabled":false} — margins in source pixels, target size and optional position delta in document pixels"##,
             can_set_interpolation,
             nine_slice::apply
         ),

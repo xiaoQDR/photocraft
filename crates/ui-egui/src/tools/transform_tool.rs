@@ -44,7 +44,7 @@ pub use begin::{
     WARP_ONE_LAYER, begin, begin_copy, begin_from_frame, begin_placed, begin_selection, begin_symmetry, begin_warp, enter_warp, hold_warp, leave_warp,
     warps_active_layer, warps_type,
 };
-pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
+pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_nine_slice, begin_path_target, nine_slice_available};
 use clip::ClipSource;
 pub(crate) use commit::{SAVE_FOR_WEB, TASK_BAR_CLICK, before_save, commit_for_save, committing, unsaved_transform};
 pub use commit::{apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
@@ -460,6 +460,10 @@ pub(crate) fn default_interpolation(app: &PhotocraftApp) -> Interpolation {
 }
 
 /// The mode an `edit.transform.*` / `edit.freeTransform` menu id starts.
+pub(crate) fn is_other_transform(id: &str) -> bool {
+    matches!(id, "edit.freeTransform" | "edit.freeTransformCopy" | "layer.smartObjects.warp") || id.starts_with("edit.transform.")
+}
+
 pub fn mode_for_command(id: &str) -> TransformMode {
     match id {
         "edit.transform.scale" => TransformMode::Scale,

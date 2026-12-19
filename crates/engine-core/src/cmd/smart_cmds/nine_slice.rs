@@ -1,6 +1,6 @@
 //! A parametric, single-layer nine-slice stored as a lossless smart-object split warp.
 
-use photocraft_algo::nine_slice::{NineSlice, placement_mesh};
+use photocraft_algo::nine_slice::{NineSlice, placement_mesh, placement_settings};
 use photocraft_doc::Layer;
 use photocraft_geom::warp::Warp;
 use serde::Deserialize;
@@ -29,6 +29,9 @@ fn validate_layer(layer: &Layer) -> Result<()> {
 }
 
 pub(super) fn apply(session: &mut Session, params: &Value) -> Result<Value> {
+    if params.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return disable(session, params);
+    }
     let req: Request = serde_json::from_value(params.clone()).map_err(|err| bad(COMMAND, err.to_string()))?;
     if req.width == 0 || req.height == 0 || u64::from(req.width) * u64::from(req.height) > 16_000_000 || req.width > 16_384 || req.height > 16_384 {
         return Err(bad(COMMAND, "target must be between 1 and 16384 px per side and at most 16 megapixels"));
@@ -51,6 +54,9 @@ pub(super) fn apply(session: &mut Session, params: &Value) -> Result<Value> {
     if object.perspective.is_some() || xy.abs() > 1e-9 || yx.abs() > 1e-9 || !(sx > 0.0 && sy > 0.0) {
         return Err(other("Nine-Slice Resize requires an unrotated, unflipped smart object"));
     }
+    if object.warp.as_ref().is_some_and(|warp| placement_settings(warp).is_none()) {
+        return Err(other("Remove the existing warp before enabling Nine-Slice"));
+    }
     let width = req.width;
     let height = req.height;
     crate::jobs::edit_job(
@@ -69,6 +75,36 @@ pub(super) fn apply(session: &mut Session, params: &Value) -> Result<Value> {
             refresh_or_fail_in(doc, id, ctx)
         },
         move |()| json!({"layer": id.0, "width": width, "height": height}),
+    )
+}
+
+/// Drop only this command's warp. Preserve the visible outer frame and linked source.
+fn disable(session: &mut Session, params: &Value) -> Result<Value> {
+    let id = layer_param(session, params)?;
+    let doc = &session.active().ok_or(EngineError::NoDocument)?.doc;
+    let object = smart(doc, id)?;
+    let Some((warp, [width, height])) = object.warp.as_ref().and_then(|warp| placement_settings(warp).map(|(_, size)| (warp, size))) else {
+        return Ok(json!({"layer": id.0, "enabled": false}));
+    };
+    let locks = doc.effective_locks(id);
+    if locks.all || locks.position {
+        return Err(other("the smart object's position is locked"));
+    }
+    let [x, y, right, bottom] = warp.bounds;
+    let rx = width / (right - x);
+    let ry = height / (bottom - y);
+    crate::jobs::edit_job(
+        session,
+        "Disable Nine-Slice",
+        move |doc, _, ctx| {
+            let object = smart_mut(doc, id)?;
+            let [sx, xy, yx, sy, tx, ty] = object.transform.m;
+            object.transform.m =
+                [sx * rx, xy * rx, yx * ry, sy * ry, tx + sx * x * (1.0 - rx) + yx * y * (1.0 - ry), ty + xy * x * (1.0 - rx) + sy * y * (1.0 - ry)];
+            object.warp = None;
+            refresh_or_fail_in(doc, id, ctx)
+        },
+        move |()| json!({"layer":id.0,"enabled":false}),
     )
 }
 
@@ -127,5 +163,18 @@ mod tests {
         let after = smart(&reopened, id).unwrap();
         assert_eq!(after.warp, warp);
         assert_eq!(after.contents_id, original.contents_id);
+
+        s.execute(COMMAND, json!({"enabled": false})).unwrap();
+        let disabled = smart(&s.active().unwrap().doc, id).unwrap();
+        assert!(disabled.warp.is_none());
+        assert_eq!(disabled.source, original.source);
+        let [a, _, _, d, e, f] = disabled.transform.m;
+        let bounds = warp.as_ref().unwrap().bounds;
+        assert!(((bounds[2] - bounds[0]) * a - 95.0).abs() < 1e-6);
+        assert!(((bounds[3] - bounds[1]) * d - 55.0).abs() < 1e-6);
+        assert!((a * bounds[0] + e - (after.transform.m[0] * bounds[0] + after.transform.m[4])).abs() < 1e-6);
+        assert!((d * bounds[1] + f - (after.transform.m[3] * bounds[1] + after.transform.m[5])).abs() < 1e-6);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(smart(&s.active().unwrap().doc, id).unwrap().warp, warp);
     }
 }

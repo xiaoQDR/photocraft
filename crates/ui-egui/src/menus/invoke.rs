@@ -78,6 +78,9 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
 }
 
 pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+    if app.ui.transform.as_ref().is_some_and(|t| t.nine_slice) && crate::transform_tool::is_other_transform(id) {
+        return Err(EngineError::Other(tl!("Commit or cancel the transform first").into()));
+    }
     if crate::perspective_crop_ui::blocks_menu(app, id) {
         return Err(EngineError::Automation {
             code: AutomationErrorCode::CommandDisabled,
@@ -1246,6 +1249,7 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             }
             Some(Ok(json!(shown)))
         }
+        "edit.nineSliceTransform" => Some(crate::transform_tool::begin_nine_slice(app, ctx).map(|_| transform_reply(app))),
         "edit.freeTransform"
         | "edit.transform.scale"
         | "edit.transform.rotate"

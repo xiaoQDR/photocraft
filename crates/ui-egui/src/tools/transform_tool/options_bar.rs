@@ -33,6 +33,21 @@ use crate::state::{SessionWarp, WarpGuideColor, WarpGuideOptions, WarpGuideShow}
 /// only the edits its own bar reported: a second pass of a frame gets no input events, so it
 /// reports none.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    if let Some(t) = app.ui.transform.as_ref().filter(|t| t.nine_slice) {
+        let q = t.session.quad();
+        let size = format!("{:.0} × {:.0} px", q[1].x - q[0].x, q[3].y - q[0].y);
+        let words = crate::layer_props_ui::nine_words;
+        ui.horizontal(|ui| {
+            ui.label(words("Nine-Slice Transform", "九宫变换"));
+            ui.label(size);
+            if ui.button(words("Cancel", "取消")).clicked() {
+                cancel(app);
+            } else if ui.button(words("Done", "确定")).clicked() {
+                commit(app);
+            }
+        });
+        return;
+    }
     // The bar reads a copy of the session; its edits are applied to the open one after `show`.
     let Some(t) = app.ui.transform.as_mut() else { return };
     let reference_point = app.session.prefs().tools.show_reference_point;
@@ -237,6 +252,7 @@ pub(crate) fn bar_key(app: &PhotocraftApp) -> Option<u64> {
         let v = warp_values(w);
         (v.style, v.vertical, v.bend.to_bits(), v.horizontal.to_bits(), v.vertical_distortion.to_bits(), v.grid, w.on_type).hash(&mut hasher);
     }
+    t.nine_slice.hash(&mut hasher);
     app.transform_preview.as_ref().and_then(|pv| pv.split).hash(&mut hasher);
     Some(hasher.finish())
 }
@@ -255,6 +271,7 @@ pub(crate) fn bar_layout_key(app: &PhotocraftApp) -> Option<u64> {
         let v = warp_values(w);
         (v.style, v.vertical, v.grid, w.on_type).hash(&mut hasher);
     }
+    t.nine_slice.hash(&mut hasher);
     app.transform_preview.as_ref().and_then(|pv| pv.split).hash(&mut hasher);
     Some(hasher.finish())
 }

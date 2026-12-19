@@ -211,6 +211,12 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    if id == "edit.nineSliceTransform" {
+        return crate::transform_tool::nine_slice_available(app);
+    }
+    if app.ui.transform.as_ref().is_some_and(|t| t.nine_slice) && crate::transform_tool::is_other_transform(id) {
+        return false;
+    }
     if let Some(on) = leading_rule(app, id) {
         return on;
     }
@@ -563,6 +569,9 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
         return crate::i18n::fmt(crate::i18n::tr(lang, "New Window for {name}"), &[("name", name)]);
     }
     // Its own text, not the command id's Free Transform (#19685).
+    if id == "edit.nineSliceTransform" && lang.code() == "zh-hans" {
+        return "九宫变换".into();
+    }
     if id == "edit.freeTransform" && label == "Free Transform Path" {
         return crate::i18n::tr(lang, label).to_string();
     }

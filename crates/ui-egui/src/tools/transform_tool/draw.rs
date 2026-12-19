@@ -103,6 +103,9 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     } else {
         edits
     };
+    // Box menus can emit their own mode edits; the nine-slice box stays in Scale.
+    let edits =
+        if nine.is_some() { edits.into_iter().filter(|edit| matches!(edit, TransformEdit::Box(_) | TransformEdit::Fields(_))).collect() } else { edits };
     let mut need_warp = false;
     if let Some(t) = app.ui.transform.as_mut() {
         let had_warp = t.session.warp().is_some();
@@ -211,9 +214,9 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                 // Content-Aware Scale and Puppet Warp, greyed in their own group (#16728). The placement menu of an
                 // embedded smart object lists neither (#16732).
                 let app_rows = crate::canvas_tool_menu::transform_app_rows();
-                let rows: &[_] = if t.session.has_placement_menu() { &[] } else { &app_rows };
+                let rows: &[_] = if t.session.has_placement_menu() || is_nine_slice { &[] } else { &app_rows };
                 let show = |ui: &mut egui::Ui| {
-                    let mut overlay = TransformOverlay::new("Free Transform", &t.session, &settings);
+                    let mut overlay = TransformOverlay::new(if is_nine_slice { "Nine-Slice Transform" } else { "Free Transform" }, &t.session, &settings);
                     if is_nine_slice {
                         // Layout frames resize independently, even if ordinary Free Transform
                         // has the aspect link on. Give the entire edge a generous hit band.
@@ -222,7 +225,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                     // Frame geometry uses this overlay too; keep its existing context-menu reach and rotate pointer.
                     // Free Transform's rotate pointer shows within 200 points of the box's upright screen
                     // bounds, at any distance with Ctrl or Shift held, and the arrow beyond (#19616).
-                    let overlay = if crate::frame_tool::frame_transform(t) {
+                    let overlay = if is_nine_slice || crate::frame_tool::frame_transform(t) {
                         overlay
                     } else {
                         overlay.context_menu_reach(200.0).rotate_pointer_reach(Some(BoundsReach::new(OUTSIDE_ROTATION_REACH)))

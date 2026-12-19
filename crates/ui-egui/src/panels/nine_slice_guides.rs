@@ -1,185 +1,204 @@
-//! On-canvas source margin guides for the selected smart object.
-use craft::behavior::kurbo::Point;
-use craft::ui::canvas::CanvasSpace;
-use egui::{CursorIcon, Id, Rect, Sense, Stroke, Ui, WidgetInfo};
-use photocraft_doc::{DocId, LayerContent, LayerId, SmartObject};
-use photocraft_geom::Size;
+//! The Properties panel's source-space nine-slice border editor.
+use egui::{CursorIcon, Rect, Sense, Stroke, Ui, WidgetInfo, pos2, vec2};
+use photocraft_algo::nine_slice::placement_settings;
+use photocraft_doc::{DocId, LayerId, SmartObject};
 use serde_json::json;
 
 use crate::PhotocraftApp;
 
 const COMMAND: &str = "layer.smartObjects.nineSlice";
+const TRANSFORM: &str = "edit.nineSliceTransform";
 const LABELS: [&str; 4] = ["Left", "Right", "Top", "Bottom"];
+
+pub(crate) fn nine_words<'a>(english: &'a str, chinese: &'a str) -> &'a str {
+    if crate::i18n::current().code() == "zh-hans" { chinese } else { crate::i18n::t(english) }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct NineSliceDraft {
     doc: DocId,
     layer: LayerId,
     revision: u64,
-    values: [u32; 6],
-    guides: bool,
+    margins: [u32; 4],
 }
 
-impl NineSliceDraft {
-    pub(crate) fn guides_visible(self) -> bool {
-        self.guides
-    }
+struct Geometry {
+    source: [u32; 2],
+    target: [u32; 2],
+    border_budget: [u32; 2],
+    stored: Option<[u32; 4]>,
 }
 
-fn placed(smart: &SmartObject) -> Option<([f64; 4], Size, [f64; 2], [u32; 4])> {
-    let [sx, xy, yx, sy, tx, ty] = smart.transform.m;
+fn geometry(smart: &SmartObject) -> Option<Geometry> {
+    let [sx, xy, yx, sy, _, _] = smart.transform.m;
     if !(sx > 0.0 && sy > 0.0) || xy.abs() > 1e-9 || yx.abs() > 1e-9 || smart.perspective.is_some() {
         return None;
     }
-    if let Some((warp, (m, [w, h]))) =
-        smart.warp.as_ref().and_then(|warp| photocraft_algo::nine_slice::placement_settings(warp).map(|settings| (warp, settings)))
-    {
-        let [u, v, r, b] = warp.bounds;
-        let (x, y) = (tx + u * sx, ty + v * sy);
-        return Some(([x, y, x + w * sx, y + h * sy], Size::new((r - u).round() as u32, (b - v).round() as u32), [sx, sy], [m.left, m.right, m.top, m.bottom]));
-    }
-    let size = smart.source_size.or_else(|| smart.cache.as_ref().map(|cache| cache.content_bounds().size()))?;
-    if size.width == 0 || size.height == 0 {
+    let (source, size, stored) = if let Some(warp) = &smart.warp {
+        let (m, size) = placement_settings(warp)?;
+        let [x, y, r, b] = warp.bounds;
+        ([(r - x).round() as u32, (b - y).round() as u32], size, Some([m.left, m.right, m.top, m.bottom]))
+    } else {
+        let size = smart.source_size.or_else(|| smart.cache.as_ref().map(|cache| cache.content_bounds().size()))?;
+        ([size.width, size.height], [f64::from(size.width), f64::from(size.height)], None)
+    };
+    if source.contains(&0) {
         return None;
     }
-    Some((
-        [tx, ty, tx + f64::from(size.width) * sx, ty + f64::from(size.height) * sy],
-        size,
-        [sx, sy],
-        [size.width / 5, size.width / 5, size.height / 5, size.height / 5],
-    ))
+    let target = [(size[0] * sx).round().max(1.0) as u32, (size[1] * sy).round().max(1.0) as u32];
+    let target_source = [f64::from(target[0]) / sx, f64::from(target[1]) / sy];
+    let border_budget = std::array::from_fn(|i| ((target_source[i].ceil() as u32).min(source[i])).saturating_sub(1));
+    Some(Geometry { source, target, border_budget, stored })
 }
 
 pub(super) fn smart_nine_slice(app: &mut PhotocraftApp, ui: &mut Ui, layer: LayerId, smart: &SmartObject) {
     let Some(st) = app.session.active() else { return };
-    let Some(([x, y, r, b], _, _, margins)) = placed(smart) else { return };
-    let px = |n: f64| (n.round() as u32).clamp(1, 16_384);
-    let mut draft = app.ui.nine_slice_draft.filter(|d| (d.doc, d.layer, d.revision) == (st.doc.id, layer, st.revision)).unwrap_or(NineSliceDraft {
-        doc: st.doc.id,
-        layer,
-        revision: st.revision,
-        values: [margins[0], margins[1], margins[2], margins[3], px(r - x), px(b - y)],
-        guides: false,
-    });
-    let original = draft;
-    let idle = app.ui.transform.is_none();
-    let enabled = idle && app.session.is_enabled(COMMAND);
-    let mut apply = false;
-    let mut transform = false;
-    ui.collapsing(tl!("Nine-Slice Resize"), |ui| {
-        ui.add_enabled_ui(idle, |ui| {
-            ui.toggle_value(&mut draft.guides, tl!("Edit Guides on Canvas"));
-            if draft.guides {
-                ui.label(tl!("Drag the four lines to set the corners. Apply before resizing."));
-            }
-            // Keep the output dimensions available for precise placement, not as substitutes for the margin guides.
-            for (i, label) in ["Target Width", "Target Height"].into_iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let text = ui.label(tl!(label));
-                    ui.add(egui::DragValue::new(&mut draft.values[4 + i]).range(1..=16_384).suffix(" px")).labelled_by(text.id);
-                });
-            }
-            apply = ui.add_enabled(enabled, egui::Button::new(tl!("Apply Nine-Slice"))).clicked();
-            let ready = smart.warp.as_ref().and_then(photocraft_algo::nine_slice::placement_settings).is_some() && !draft.guides;
-            transform = ui.add_enabled(ready, egui::Button::new(tl!("Free Transform"))).clicked();
+    let Some(g) = geometry(smart) else {
+        ui.collapsing(nine_words("Nine-Slice", "九宫"), |ui| {
+            ui.label(nine_words("Requires an unrotated smart object without another warp.", "需要未旋转、未翻转且没有其他变形的智能对象。"));
         });
+        return;
+    };
+    let supported = st.doc.layer(layer).is_some_and(|l| l.mask.is_none() && l.vector_mask.is_none() && !l.clipped && smart.filter_mask.is_none());
+    let can_apply = (supported || g.stored.is_some())
+        && !st.doc.effective_locks(layer).position
+        && !app.dialog_open()
+        && app.ui.transform.is_none()
+        && app.transform_preparing.is_none()
+        && app.session.active_job().is_none()
+        && app.session.is_enabled(COMMAND);
+    let ready = crate::menus::is_enabled(app, TRANSFORM);
+    let initial = g.stored.unwrap_or_else(|| std::array::from_fn(|i| (g.source[i / 2] / 5).min(g.border_budget[i / 2] / 2)));
+    let key = (st.doc.id, layer, st.revision);
+    let mut draft = app.ui.nine_slice_draft.filter(|d| (d.doc, d.layer, d.revision) == key).unwrap_or(NineSliceDraft {
+        doc: key.0,
+        layer,
+        revision: key.2,
+        margins: initial,
     });
-    if apply {
-        let [left, right, top, bottom, width, height] = draft.values;
-        match app.run(COMMAND, json!({"layer": layer.0, "left": left, "right": right, "top": top, "bottom": bottom, "width": width, "height": height})) {
-            Ok(_) => draft.guides = false,
+    let mut checked = g.stored.is_some();
+    let mut toggled = false;
+    let mut commit_guides = false;
+    let mut transform = false;
+    egui::CollapsingHeader::new(nine_words("Nine-Slice", "九宫")).default_open(true).show(ui, |ui| {
+        toggled = ui.add_enabled(can_apply, egui::Checkbox::new(&mut checked, nine_words("Enable Nine-Slice", "启用九宫"))).changed();
+        ui.add_enabled_ui(can_apply && supported, |ui| {
+            commit_guides = guide_editor(ui, &g, &mut draft.margins);
+        });
+        if supported {
+            ui.label(nine_words("Drag the four lines to set the fixed corners.", "拖动四条线，设定不拉伸的四角。"));
+        } else {
+            ui.label(nine_words("Guide editing requires a smart object without masks or clipping.", "编辑切线需要没有蒙版或剪贴的智能对象。"));
+        }
+        let button = ui.add_enabled(ready, egui::Button::new(nine_words("Nine-Slice Transform", "九宫变换")));
+        if !ready {
+            button.clone().on_disabled_hover_text(nine_words(
+                "Enable Nine-Slice and select only this smart object, with no active pixel selection.",
+                "请先启用九宫，只选择这一个智能对象，并取消像素选区。",
+            ));
+        }
+        transform = button.clicked();
+    });
+    if toggled || (checked && commit_guides && g.stored != Some(draft.margins)) {
+        let [left, right, top, bottom] = draft.margins;
+        let [width, height] = g.target;
+        match app.run(COMMAND, json!({"layer":layer.0,"enabled":checked,"left":left,"right":right,"top":top,"bottom":bottom,"width":width,"height":height})) {
+            Ok(_) => {
+                if let Some(st) = app.session.active().filter(|st| st.doc.id == draft.doc) {
+                    draft.revision = st.revision;
+                }
+            }
             Err(error) => {
+                draft.margins = initial;
                 app.ui.status = error;
                 app.ui.status_error = true;
             }
         }
     }
-    if transform {
-        if let Err(error) = crate::menus::invoke(app, ui.ctx(), "edit.freeTransform", json!({})) {
-            app.ui.status = error;
-            app.ui.status_error = true;
-        }
-    }
-    if app.ui.nine_slice_draft != Some(draft) && (draft != original || draft.guides) {
-        app.ui.nine_slice_draft = Some(draft);
-        ui.ctx().request_repaint();
-    }
-}
-
-pub(crate) fn show_nine_slice_guides(app: &mut PhotocraftApp, ui: &mut Ui, rect: Rect, space: &CanvasSpace) -> bool {
-    let Some(mut draft) = app.ui.nine_slice_draft.filter(|d| d.guides) else { return false };
-    if app.ui.transform.is_some() || app.dialog_open() {
-        return false;
-    }
-    let Some(st) = app.session.active() else { return false };
-    if st.doc.id != draft.doc || st.active_layer != Some(draft.layer) || st.revision != draft.revision {
-        return false;
-    }
-    let Some(layer) = st.doc.layer(draft.layer) else { return false };
-    let LayerContent::Smart(smart) = &layer.content else { return false };
-    let Some(([x, y, r, b], size, scale, _)) = placed(smart) else { return false };
-    let mut owns_drag = false;
-    let view = &space.view;
-    let paint = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    let theme = ui.visuals();
-    let color = theme.selection.stroke.color;
-    let halo = theme.extreme_bg_color;
-    for i in 0..4 {
-        let axis = usize::from(i >= 2);
-        let after = i % 2 != 0;
-        let (min, max, cross0, cross1, source) = if axis == 0 { (x, r, y, b, size.width) } else { (y, b, x, r, size.height) };
-        let lines = |n: u32| {
-            let diff = f64::from(n) * scale[axis];
-            let coord = if after { max - diff } else { min + diff };
-            let point = |cross| if axis == 0 { Point::new(coord, cross) } else { Point::new(cross, coord) };
-            [view.to_screen(point(cross0)), view.to_screen(point(cross1))]
-        };
-        let current = lines(draft.values[i]);
-        let handle = current[0].lerp(current[1], if after { 0.66 } else { 0.34 });
-        let on_axis = (current[0].x - current[1].x).abs() < 0.1 || (current[0].y - current[1].y).abs() < 0.1;
-        let hit = if on_axis { Rect::from_two_pos(current[0], current[1]).expand(7.0) } else { Rect::from_center_size(handle, egui::vec2(22.0, 22.0)) };
-        let response = ui.interact(hit.intersect(rect), Id::new(("pc-nine-guide", draft.doc, draft.layer, i)), Sense::click_and_drag());
-        let name = tl!(LABELS[i]);
-        response.widget_info(|| WidgetInfo::slider(true, f64::from(draft.values[i]), name.to_string()));
-        let limit = source.saturating_sub(1).min(((max - min) / scale[axis]).ceil().max(1.) as u32 - 1).saturating_sub(draft.values[i ^ 1]);
-        let cursor = if axis == 0 { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical };
-        if response.hovered() || response.dragged() {
-            ui.ctx().set_cursor_icon(cursor);
-        }
-        owns_drag |= response.is_pointer_button_down_on() || response.drag_stopped();
-        if (response.dragged() || response.drag_stopped())
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            let at = view.to_doc(p);
-            let position = if axis == 0 { at.x } else { at.y };
-            let distance = if after { max - position } else { position - min };
-            draft.values[i] = ((distance / scale[axis]).round().max(0.) as u32).min(limit);
-        }
-        if response.has_focus() {
-            let pair = if axis == 0 { (egui::Key::ArrowLeft, egui::Key::ArrowRight) } else { (egui::Key::ArrowUp, egui::Key::ArrowDown) };
-            let delta =
-                ui.input_mut(|input| i32::from(input.consume_key(egui::Modifiers::NONE, pair.1)) - i32::from(input.consume_key(egui::Modifiers::NONE, pair.0)));
-            if delta != 0 {
-                draft.values[i] = draft.values[i].saturating_add_signed(if after { -delta } else { delta }).min(limit);
-            }
-        }
-        let line = lines(draft.values[i]);
-        let grip = line[0].lerp(line[1], if after { 0.66 } else { 0.34 });
-        let selected = response.hovered() || response.dragged() || response.has_focus();
-        paint.line_segment(line, Stroke::new(3.0, halo));
-        paint.line_segment(line, Stroke::new(if selected { 2.0 } else { 1.0 }, color));
-        paint.circle(grip, if selected { 6.0 } else { 4.0 }, halo, Stroke::new(1.5, color));
-        if selected {
-            let label = format!("{name} · {} px", draft.values[i]);
-            let galley = paint.layout_no_wrap(label, egui::FontId::proportional(12.0), theme.text_color());
-            let at = grip + egui::vec2(10.0, -18.0);
-            paint.rect_filled(Rect::from_min_size(at, galley.size()).expand(3.0), 3.0, halo);
-            paint.galley(at, galley, theme.text_color());
-        }
+    if transform && let Err(error) = crate::menus::invoke(app, ui.ctx(), TRANSFORM, json!({})) {
+        app.ui.status = error;
+        app.ui.status_error = true;
     }
     if app.ui.nine_slice_draft != Some(draft) {
         app.ui.nine_slice_draft = Some(draft);
         ui.ctx().request_repaint();
     }
-    owns_drag
+}
+
+/// The square always represents the *source*. A guide has one hit strip and a separate grip;
+/// coincident guides at zero still have distinct grips on the left/right or top/bottom boundary.
+fn guide_editor(ui: &mut Ui, g: &Geometry, margins: &mut [u32; 4]) -> bool {
+    let side = ui.available_width().clamp(50.0, 184.0);
+    let (outer, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+    let rect = outer.shrink(8.0);
+    let position = |i: usize, n: u32| {
+        let f = n as f32 / g.source[i / 2] as f32;
+        match i {
+            0 => rect.left() + f * rect.width(),
+            1 => rect.right() - f * rect.width(),
+            2 => rect.top() + f * rect.height(),
+            _ => rect.bottom() - f * rect.height(),
+        }
+    };
+    let visuals = ui.visuals();
+    let (background, accent, hairline) = (visuals.extreme_bg_color, visuals.selection.stroke.color, visuals.widgets.noninteractive.bg_stroke.color);
+    let mut commit = false;
+    let mut active = [false; 4];
+    for i in 0..4 {
+        let x_axis = i < 2;
+        let p = position(i, margins[i]);
+        let hit = if x_axis {
+            Rect::from_min_max(pos2(p - 5.0, rect.top()), pos2(p + 5.0, rect.bottom()))
+        } else {
+            Rect::from_min_max(pos2(rect.left(), p - 5.0), pos2(rect.right(), p + 5.0))
+        };
+        let id = ui.make_persistent_id(("nine-slice-source-guide", i));
+        let cursor = if x_axis { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical };
+        let response = ui.interact(hit, id, Sense::click_and_drag()).on_hover_cursor(cursor);
+        response.widget_info(|| WidgetInfo::slider(ui.is_enabled(), f64::from(margins[i]), tl!(LABELS[i]).to_string()));
+        response.clone().on_hover_text(format!("{}: {} px", tl!(LABELS[i]), margins[i]));
+        active[i] = response.hovered() || response.dragged() || response.has_focus();
+        if response.dragged() {
+            ui.ctx().set_cursor_icon(cursor);
+        }
+        let limit = g.border_budget[i / 2].saturating_sub(margins[i ^ 1]);
+        if (response.dragged() || response.drag_stopped())
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let f = match i {
+                0 => (pointer.x - rect.left()) / rect.width(),
+                1 => (rect.right() - pointer.x) / rect.width(),
+                2 => (pointer.y - rect.top()) / rect.height(),
+                _ => (rect.bottom() - pointer.y) / rect.height(),
+            };
+            margins[i] = ((f * g.source[i / 2] as f32).round().max(0.0) as u32).min(limit);
+        }
+        commit |= response.drag_stopped();
+        if response.has_focus() {
+            let (minus, plus) = if x_axis { (egui::Key::ArrowLeft, egui::Key::ArrowRight) } else { (egui::Key::ArrowUp, egui::Key::ArrowDown) };
+            let d =
+                ui.input_mut(|input| i32::from(input.consume_key(egui::Modifiers::NONE, plus)) - i32::from(input.consume_key(egui::Modifiers::NONE, minus)));
+            if d != 0 {
+                margins[i] = margins[i].saturating_add_signed(if i % 2 == 0 { d } else { -d }).min(limit);
+                commit = true;
+            }
+        }
+    }
+    let p = ui.painter();
+    p.rect_filled(rect, 3.0, background);
+    let [l, r, t, b] = std::array::from_fn(|i| position(i, margins[i]));
+    for (x0, x1) in [(rect.left(), l), (r, rect.right())] {
+        for (y0, y1) in [(rect.top(), t), (b, rect.bottom())] {
+            p.rect_filled(Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)), 0.0, accent.gamma_multiply(0.24));
+        }
+    }
+    p.rect_stroke(rect, 3.0, Stroke::new(1.0, hairline), egui::StrokeKind::Inside);
+    for i in 0..4 {
+        let q = position(i, margins[i]);
+        let (start, end) = if i < 2 { (pos2(q, rect.top()), pos2(q, rect.bottom())) } else { (pos2(rect.left(), q), pos2(rect.right(), q)) };
+        let grip = start.lerp(end, if i % 2 == 0 { 0.3 } else { 0.7 });
+        p.line_segment([start, end], Stroke::new(if active[i] { 2.0 } else { 1.0 }, accent));
+        p.circle(grip, if active[i] { 4.5 } else { 3.5 }, background, Stroke::new(1.5, accent));
+    }
+    commit
 }

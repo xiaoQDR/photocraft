@@ -167,6 +167,8 @@ pub struct FreeTransform {
     /// Edit › Transform › Warp: on a pixel layer the commit is one "Free Transform" History step,
     /// as in the reference (#17579).
     pub free_transform_warp: bool,
+    /// The dedicated nine-slice resize command, never the Ctrl+T box.
+    pub(crate) nine_slice: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -563,7 +563,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
         // The tools run after the controls, which take a press first, and before the picture, which shows the stroke
         // or edit they made from this pass's input.
-        if let Some(input) = tool_pass(&body.env).filter(|_| !body_shown.nine_slice_drag) {
+        if let Some(input) = tool_pass(&body.env) {
             // An ⌥-click the window manager took never arrives; say so (alt_grab.rs). Tools run on the document's own canvas only.
             if primary {
                 let (tool, active) = (app.ui.tool, !app.dialog_open());
@@ -966,9 +966,6 @@ fn canvas_controls(
     // The frame is the active document's: another document on screen shows none (#18368).
     if primary && app.session.active_index() == Some(host.idx) {
         reported.crop = super::tools::crop::show_frame(app, ui, rect);
-    }
-    if primary && app.session.active_index() == Some(host.idx) {
-        reported.nine_slice_drag = crate::layer_props_ui::show_nine_slice_guides(app, ui, rect, space);
     }
     // The scroll bars (Standard Screen Mode only) and the rotation compass change the view they are bound to. They are
     // window chrome that works with every tool, so they are shown after the tools' controls: a control shown later is
