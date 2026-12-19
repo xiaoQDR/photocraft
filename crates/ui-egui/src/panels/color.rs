@@ -45,6 +45,46 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
         }
     }
+    // Tool colours are sRGB; keep the existing document colour management and mask controls.
+    if !alpha && app.session.active().is_none_or(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb) {
+        oklch_controls(app, ui);
+    }
+}
+
+/// Native perceptual colour controls over the same tool colour and command as the Color panel.
+/// The shared Craft model maps out-of-gamut values back into sRGB.
+fn oklch_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    use craft::theme::{ColorModel, OklchModel};
+
+    let target = if app.ui.color_panel.panel.background { PanelTarget::Background } else { PanelTarget::Foreground };
+    let old = if target == PanelTarget::Background { app.session.tools.background } else { app.session.tools.foreground };
+    if old.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) {
+        return;
+    }
+    let model = OklchModel;
+    let mut values = model.from_srgb(srgba(old)).values;
+    let mut changed = false;
+    ui.collapsing("OKLCH", |ui| {
+        changed |= ui.add(egui::Slider::new(&mut values[0], 0.0..=100.0).text("L").suffix("%").max_decimals(2)).changed();
+        changed |= ui.add(egui::Slider::new(&mut values[1], 0.0..=0.4).text("C").max_decimals(3)).changed();
+        changed |= ui.add(egui::Slider::new(&mut values[2], 0.0..=360.0).text("H").suffix("°").max_decimals(1)).changed();
+    });
+    if !changed {
+        return;
+    }
+    let rgb = model.to_srgb(&values);
+    let next = [rgb.r, rgb.g, rgb.b, old[3]];
+    if next == old {
+        return;
+    }
+    let mut params = json!({});
+    params[target_name(target)] = json!(next);
+    if let Err(e) = app.run("tools.setColors", params) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    } else if target == PanelTarget::Foreground {
+        crate::apply_color::foreground_changed(app, None);
+    }
 }
 
 /// Every input of the Color tab's view: the tool colours, the slider option and the panel's settings.
