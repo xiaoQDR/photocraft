@@ -106,7 +106,16 @@ pub fn place_source_sampled(
         };
         // A fold's layers are ordered by how far the warp moved them, not the placement.
         let rest = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
-        return mesh(src, src_rect, &map, Fold::Stack(&rest), warp_interp(Interp::Bicubic, src.format()), &Interrupt::NONE, MeshPolicy::Checked);
+        return mesh_outline_with_splits(
+            src,
+            src_rect,
+            &map,
+            Fold::Stack(&rest),
+            warp_interp(Interp::Bicubic, src.format()),
+            (Outline::Antialiased, MeshPolicy::Checked),
+            &Interrupt::NONE,
+            w.mesh.as_ref().map(|m| (w.bounds, &m.us[..], &m.vs[..])),
+        );
     }
     let near = |x: f64, y: f64| (x - y).abs() < 1e-9;
     if near(a, 1.0) && near(b, 0.0) && near(c, 0.0) && near(d, 1.0) && near(e, e.round()) && near(f, f.round()) {
@@ -312,6 +321,20 @@ fn mesh_outline(
     (outline, policy): (Outline, MeshPolicy),
     ctl: &Interrupt,
 ) -> Result<Surface, AllocationError> {
+    mesh_outline_with_splits(src, src_rect, f, fold, interp, (outline, policy), ctl, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mesh_outline_with_splits(
+    src: &Surface,
+    src_rect: Rect,
+    f: &(dyn Fn(f64, f64) -> (f64, f64) + Sync),
+    fold: Fold,
+    interp: Interp,
+    (outline, policy): (Outline, MeshPolicy),
+    ctl: &Interrupt,
+    splits: Option<([f64; 4], &[f64], &[f64])>,
+) -> Result<Surface, AllocationError> {
     if src_rect.is_empty() {
         let fmt = src.format();
         return Ok(Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true)));
@@ -321,13 +344,24 @@ fn mesh_outline(
     // 3 px column scaled into a wide band, then bent) needs many cells, or it comes out straight.
     let (lu, lv) = mapped_lengths(src_rect, f);
     let cells = |s: f64, d: f64| ((s.max(d) / CELL).ceil() as usize).clamp(1, MAX_CELLS);
-    let (nx, ny) = (cells(sw, lu), cells(sh, lv));
+    let grid = |start: f64, size: f64, count: usize, split: Option<(f64, f64, &[f64])>| {
+        let mut coords: Vec<_> = (0..=count).map(|i| start + size * i as f64 / count as f64).collect();
+        if let Some((a, b, knots)) = split {
+            // Never draw a triangle across a split. In a nine-slice the derivatives change
+            // abruptly at these lines; approximating them would distort the last corner pixels.
+            coords.extend(knots.iter().map(|&t| a + (b - a) * t).filter(|&x| x > start && x < start + size));
+            coords.sort_by(f64::total_cmp);
+            coords.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        }
+        coords
+    };
+    let xs = grid(f64::from(src_rect.x0), sw, cells(sw, lu), splits.map(|(b, us, _)| (b[0], b[2], us)));
+    let ys = grid(f64::from(src_rect.y0), sh, cells(sh, lv), splits.map(|(b, _, vs)| (b[1], b[3], vs)));
+    let (nx, ny) = (xs.len() - 1, ys.len() - 1);
     // Forward-mapped vertices (and their source positions).
-    let mut verts = Vec::with_capacity((nx + 1) * (ny + 1));
-    for j in 0..=ny {
-        for i in 0..=nx {
-            let sx = f64::from(src_rect.x0) + sw * i as f64 / nx as f64;
-            let sy = f64::from(src_rect.y0) + sh * j as f64 / ny as f64;
+    let mut verts = Vec::with_capacity(xs.len() * ys.len());
+    for &sy in &ys {
+        for &sx in &xs {
             let (dx, dy) = f(sx, sy);
             verts.push(([dx, dy], [sx, sy]));
         }

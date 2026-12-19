@@ -1,0 +1,122 @@
+//! A parametric, single-layer nine-slice stored as a lossless smart-object split warp.
+
+use photocraft_algo::nine_slice::{NineSlice, placement_mesh};
+use photocraft_doc::Layer;
+use photocraft_geom::warp::Warp;
+use serde::Deserialize;
+
+use super::filters::{smart, smart_mut};
+use super::rendering::{refresh_or_fail_in, source_box, unapplied_filters};
+use super::{EngineError, Result, Session, Value, bad, json, layer_param, other};
+
+pub(super) const COMMAND: &str = "layer.smartObjects.nineSlice";
+
+#[derive(Deserialize)]
+struct Request {
+    #[serde(flatten)]
+    margins: NineSlice,
+    width: u32,
+    height: u32,
+}
+
+fn validate_layer(layer: &Layer) -> Result<()> {
+    if layer.mask.is_some() || layer.vector_mask.is_some() {
+        return Err(other("Nine-Slice Resize does not yet support masked smart objects"));
+    }
+    Ok(())
+}
+
+pub(super) fn apply(session: &mut Session, params: &Value) -> Result<Value> {
+    let req: Request = serde_json::from_value(params.clone()).map_err(|err| bad(COMMAND, err.to_string()))?;
+    if req.width == 0 || req.height == 0 || u64::from(req.width) * u64::from(req.height) > 16_000_000 || req.width > 16_384 || req.height > 16_384 {
+        return Err(bad(COMMAND, "target must be between 1 and 16384 px per side and at most 16 megapixels"));
+    }
+    let id = layer_param(session, params)?;
+    let doc = &session.active().ok_or(EngineError::NoDocument)?.doc;
+    validate_layer(doc.layer(id).ok_or(EngineError::NoLayer(id))?)?;
+    let locks = doc.effective_locks(id);
+    if locks.all || locks.position {
+        return Err(other("the smart object's position is locked"));
+    }
+    let object = smart(doc, id)?;
+    if object.filter_mask.is_some() || !unapplied_filters(object).is_empty() {
+        return Err(other("Nine-Slice Resize cannot re-render this smart filter stack"));
+    }
+    let [sx, xy, yx, sy, _, _] = object.transform.m;
+    if object.perspective.is_some() || xy.abs() > 1e-9 || yx.abs() > 1e-9 || !(sx > 0.0 && sy > 0.0) {
+        return Err(other("Nine-Slice Resize requires an unrotated, unflipped smart object"));
+    }
+    let width = req.width;
+    let height = req.height;
+    crate::jobs::edit_job(
+        session,
+        "Nine-Slice Resize",
+        move |doc, _, ctx| {
+            let bounds = source_box(doc, smart(doc, id)?).ok_or_else(|| other("the smart object's source could not be read"))?;
+            let mesh = placement_mesh(bounds, [f64::from(width) / sx, f64::from(height) / sy], req.margins)
+                .ok_or_else(|| bad(COMMAND, "both the source and target must have a nonempty centre inside the four margins"))?;
+            let warp = Warp::custom(mesh, bounds);
+            smart_mut(doc, id)?.warp = (!warp.is_identity()).then_some(warp);
+            refresh_or_fail_in(doc, id, ctx)
+        },
+        move |()| json!({"layer": id.0, "width": width, "height": height}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_doc::SmartSource;
+
+    #[test]
+    fn linked_resize_can_be_repeated_saved_and_undone_without_splitting_layers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("frame.png");
+        let paint = |rgb: [u8; 3]| {
+            let bytes = rgb.repeat(20 * 16);
+            let img = photocraft_codecs::Image::from_u8(20, 16, photocraft_codecs::ChannelLayout::Rgb, bytes).unwrap();
+            std::fs::write(&path, photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &Default::default()).unwrap()).unwrap();
+        };
+        paint([255, 0, 0]);
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 200, "height": 160})).unwrap();
+        s.execute("file.placeLinked", json!({"path": path, "center": [60, 60], "scale": 100})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        let original = smart(&s.active().unwrap().doc, id).unwrap().clone();
+        let size = |s: &Session| {
+            let doc = &s.active().unwrap().doc;
+            let r = smart(doc, id).unwrap().cache.as_ref().unwrap().content_bounds();
+            [r.width(), r.height()]
+        };
+        let resize = |s: &mut Session, width: u32, height: u32| {
+            s.execute(COMMAND, json!({"left": 4, "right": 5, "top": 3, "bottom": 4, "width": width, "height": height}))
+        };
+        let count = s.active().unwrap().doc.layers.len();
+        resize(&mut s, 95, 55).unwrap();
+        let large = size(&s);
+        assert!(large[0] > 80 && large[1] > 45, "resize is visible: {large:?}");
+        resize(&mut s, 30, 26).unwrap();
+        assert!(size(&s)[0] + 35 < large[0]);
+        assert!(resize(&mut s, 8, 26).is_err());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(size(&s), large);
+        let doc = &s.active().unwrap().doc;
+        assert_eq!(doc.layers.len(), count);
+        assert_eq!(smart(doc, id).unwrap().source, original.source);
+        assert!(matches!(original.source, SmartSource::Linked { .. }));
+        let warp = smart(doc, id).unwrap().warp.clone();
+        paint([0, 0, 255]);
+        s.execute("layer.smartObjects.updateModifiedContent", json!({"layer": id.0})).unwrap();
+        assert_eq!(size(&s), large, "updating the original art preserves the resized frame");
+        let doc = &s.active().unwrap().doc;
+        let updated = smart(doc, id).unwrap();
+        let cache = updated.cache.as_ref().unwrap();
+        let [red, _, blue, alpha] = cache.rgba(60, 60);
+        assert!(red < 0.02 && blue > 0.98 && alpha > 0.98, "the new linked art is visible");
+        let encoded = photocraft_format::save_to_bytes(doc, &Default::default()).unwrap();
+        let reopened = photocraft_format::load_from_bytes(&encoded).unwrap();
+        let after = smart(&reopened, id).unwrap();
+        assert_eq!(after.warp, warp);
+        assert_eq!(after.contents_id, original.contents_id);
+    }
+}

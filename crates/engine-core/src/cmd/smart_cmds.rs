@@ -431,6 +431,7 @@ mod contents;
 mod filters;
 mod interpolation;
 pub(crate) mod mockup;
+mod nine_slice;
 mod placing;
 mod rendering;
 #[cfg(test)]
@@ -533,6 +534,14 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"interpolation":"nearest"|"nearestNeighbor"|"bilinear"|"bicubic"} → {layer,interpolation} (the resampling the placement is rendered with; the object re-renders from its source in one undo step; the same value again changes nothing; refused with nothing changed when the object can't be re-rendered or is locked (Lock All); the Properties panel's Interpolation menu for a smart object; #12802)"##,
             can_set_interpolation,
             interpolation::set_interpolation
+        ),
+        spec!(
+            "layer.smartObjects.nineSlice",
+            "Nine-Slice Resize",
+            &[],
+            r##"{"layer":id?,"left":u32,"right":u32,"top":u32,"bottom":u32,"width":u32,"height":u32} — margins in source pixels, target size in document pixels"##,
+            can_set_interpolation,
+            nine_slice::apply
         ),
         spec!(
             "layer.smartObjects.saveContents",
