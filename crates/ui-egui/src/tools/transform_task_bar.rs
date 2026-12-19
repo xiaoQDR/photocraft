@@ -55,6 +55,9 @@ fn open_box(app: &PhotocraftApp, chrome_hides_bar: bool) -> Option<&FreeTransfor
     }
     app.ui.transform.as_ref().filter(|t| {
         t.session.phase() == TransformPhase::Box
+            // This floating Free Transform bar can overlap perimeter handles, and its
+            // rotation/flip commands do not apply to the dedicated nine-slice session.
+            && !t.nine_slice
             && !t.selection
             && t.content_aware.is_none()
             // Main's Frame tool has its own task bar and must keep it.

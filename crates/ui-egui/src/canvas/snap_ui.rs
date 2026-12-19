@@ -5,7 +5,7 @@
 //! targets are cached because the canvas compares `Snap` by `Arc::ptr_eq`: a new `Arc` each
 //! pass would count as a changed canvas input every pass.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use craft::behavior::Axis;
 use craft::behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
@@ -402,6 +402,16 @@ fn targets_from(
 pub(crate) fn snap(app: &PhotocraftApp, idx: usize) -> Snap {
     let active = app.session.active_index() == Some(idx);
     let doc = app.session.documents().get(idx).map(|st| st.doc.id);
+    if active && app.ui.transform.as_ref().is_some_and(|box_| box_.nine_slice) {
+        // At fit-to-window zoom the canvas snap radius can be dozens of document pixels.
+        // In this layout tool even a small pull must move the grabbed edge, rather than
+        // snapping back to a guide until the pointer is far from its starting position.
+        let mut off = SnapOptions::default();
+        off.on = false;
+        off.smart_guides = false;
+        static NO_TARGETS: OnceLock<Arc<SnapTargets>> = OnceLock::new();
+        return Snap::new(NO_TARGETS.get_or_init(|| Arc::new(SnapTargets::default())).clone(), off);
+    }
     Snap::new(canvas_targets(app, idx, None), options(app, doc)).whole_pixels(active && pixel_grid(app))
 }
 

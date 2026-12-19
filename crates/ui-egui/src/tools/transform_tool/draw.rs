@@ -4,11 +4,11 @@
 
 use craft::behavior::EditEvents;
 use craft::behavior::geometry::quad::{BoxPart, TransformMode};
-use craft::behavior::geometry::{ScaleRule, SnapLine};
+use craft::behavior::geometry::{BoxAllow, BoxRules, ScaleRule, SnapLine};
 use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
 use craft::draw::ui::transform::{
-    ApplyBy, BoundsReach, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
+    ApplyBy, BoundsReach, Interpolation, TransformBox, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
 };
 use craft::imaging::ui::selection::PointMap;
 use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, StyledSource, TransformPreview};
@@ -82,7 +82,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
             .layer(LayerId(t.layer))
             .filter(|_| !pv.clip.as_ref().is_some_and(|c| c.grouped()))
             .and_then(|layer| super::nine_slice::NineDrag::for_transform(t, layer));
-        (show_session(app, t, pv, ui, rect, nine.is_some()), nine)
+        (show_session(app, t, pv, ui, rect), nine)
     };
     let Shown { edits, snapped, apply, far_press, discard, mesh, picked, cylinder, bend, busy, menu_command } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
@@ -183,10 +183,31 @@ pub(super) fn apply_edits(t: &mut FreeTransform, edits: &[TransformEdit<SessionW
 }
 
 /// The pass's shows, in paint order.
-fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect, is_nine_slice: bool) -> Shown {
+fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect) -> Shown {
     let mut out = Shown::default();
     if pv.committing.is_some() {
         // The moving pixels stay without the box until the commit job lands.
+        return out;
+    }
+    if t.nine_slice {
+        // A distinct widget identity keeps a press from ever inheriting the Move/Free Transform
+        // widget's captured handle or draft. Do not install the stock mode/context menu.
+        let label = crate::layer_props_ui::nine_words("Nine-Slice Transform", "九宫变换");
+        let shown = TransformBox::new(label, Bind::given(*t.session.state()), t.session.rect(), 0.0)
+            .id(ui.scope_id().with(("nine-slice-box", t.id)))
+            .reference_point(false)
+            .rules(
+                BoxRules::in_mode(TransformMode::Scale)
+                    .with_allow(BoxAllow::new(false, false, false).with_warp(false))
+                    .with_aspect_linked(false)
+                    .with_scale(ScaleRule::Free)
+                    .with_edge_band(11.0),
+            )
+            .show_at(ui, rect);
+        out.edits = shown.edit.events.iter().cloned().map(TransformEdit::Box).collect();
+        // A missed edge press (or a context click) cannot close a nine-slice session.
+        out.apply = shown.apply.filter(|apply| matches!(apply, ApplyBy::Key));
+        out.discard = shown.discard;
         return out;
     }
     if let Some(outline) = path_outline(t, pv) {
@@ -214,18 +235,13 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                 // Content-Aware Scale and Puppet Warp, greyed in their own group (#16728). The placement menu of an
                 // embedded smart object lists neither (#16732).
                 let app_rows = crate::canvas_tool_menu::transform_app_rows();
-                let rows: &[_] = if t.session.has_placement_menu() || is_nine_slice { &[] } else { &app_rows };
+                let rows: &[_] = if t.session.has_placement_menu() { &[] } else { &app_rows };
                 let show = |ui: &mut egui::Ui| {
-                    let mut overlay = TransformOverlay::new(if is_nine_slice { "Nine-Slice Transform" } else { "Free Transform" }, &t.session, &settings);
-                    if is_nine_slice {
-                        // Layout frames resize independently, even if ordinary Free Transform
-                        // has the aspect link on. Give the entire edge a generous hit band.
-                        overlay = overlay.rules(t.session.box_rules(&settings).with_scale(ScaleRule::Free).with_edge_band(8.0));
-                    }
+                    let overlay = TransformOverlay::new("Free Transform", &t.session, &settings);
                     // Frame geometry uses this overlay too; keep its existing context-menu reach and rotate pointer.
                     // Free Transform's rotate pointer shows within 200 points of the box's upright screen
                     // bounds, at any distance with Ctrl or Shift held, and the arrow beyond (#19616).
-                    let overlay = if is_nine_slice || crate::frame_tool::frame_transform(t) {
+                    let overlay = if crate::frame_tool::frame_transform(t) {
                         overlay
                     } else {
                         overlay.context_menu_reach(200.0).rotate_pointer_reach(Some(BoundsReach::new(OUTSIDE_ROTATION_REACH)))

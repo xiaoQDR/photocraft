@@ -180,9 +180,7 @@ pub(crate) fn begin_nine_slice(app: &mut PhotocraftApp, ctx: &egui::Context) -> 
         )
         .into());
     }
-    begin_with(app, ctx, Entry::NineSlice)?;
-    super::apply_menu_mode(app, ctx, craft::behavior::geometry::TransformMode::Scale);
-    Ok(())
+    begin_with(app, ctx, Entry::NineSlice)
 }
 
 fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Result<(), String> {
@@ -326,10 +324,13 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         moving_area = moving_area.max(unfiltered_area);
     }
     let rect = nine.map_or([b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64], |n| [n.frame.x0, n.frame.y0, n.frame.x1, n.frame.y1]);
-    let session_box = match &placed {
+    let mut session_box = match &placed {
         Some((source, quad, _)) => placed_session(app, *source, *quad, allow),
         None => open_session(app, rect, allow, warp_ok),
     };
+    if nine.is_some() {
+        session_box.apply(TransformEdit::Mode(craft::behavior::geometry::TransformMode::Scale), ctx.input(|i| i.time));
+    }
     // An embedded smart object's box has the placement menu, Place and Cancel on top (#16732). A
     // linked one and the Frame tool's frame keep the mode menu: not measured.
     let embedded = !frame_only && matches!(&layer.content, LayerContent::Smart(sm) if matches!(sm.source, photocraft_doc::SmartSource::Embedded { .. }));
@@ -388,7 +389,7 @@ fn begin_with(app: &mut PhotocraftApp, ctx: &egui::Context, entry: Entry) -> Res
         && layer.frame.as_deref().is_some_and(photocraft_engine::frame_cmds::is_rectangle)
         && moving_area < PREPARE_IN_BACKGROUND_PX;
     // Keep large or uncertain Frame work pending so covering bounds are computed after the box opens.
-    if entry == Entry::Frame && app.background_jobs && !small_uncovered_frame {
+    if app.background_jobs && ((entry == Entry::Frame && !small_uncovered_frame) || (entry == Entry::NineSlice && big)) {
         return open_pending_preview(app, ctx, transform, doc, prepare);
     }
     if entry == Entry::Controls || !big || !app.background_jobs {

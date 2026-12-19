@@ -34,6 +34,10 @@ pub fn commit(app: &mut PhotocraftApp) {
     }
     let Some(mut t) = app.ui.transform.take() else { return };
     let mut preview = app.transform_preview.take();
+    if t.nine_slice {
+        commit_nine_slice(app, t, preview);
+        return;
+    }
     // Read before the session's commit. A smart object's box opens away from its frame's
     // corners, so compare against the opened placement and preserve the identity step (#17911).
     let smart_step = untouched_smart_step(app, &t);
@@ -51,19 +55,6 @@ pub fn commit(app: &mut PhotocraftApp) {
         .as_ref()
         .and_then(|pv| super::held_warp(&t, pv))
         .map(|warp| (t.session.rect(), *t.session.state(), t.session.interpolation(), Some(SessionWarp::new(warp, false))));
-    let nine = app
-        .session
-        .active()
-        .and_then(|st| st.doc.layer(LayerId(t.layer)))
-        .and_then(|layer| super::nine_slice::NineDrag::for_transform(&t, layer))
-        .filter(|_| held.is_none() && !preview.as_ref().and_then(|pv| pv.clip.as_ref()).is_some_and(|c| c.grouped()))
-        .and_then(|n| {
-            let r = n.resize_current(t.session.quad())?;
-            Some(n.params(t.layer, r))
-        });
-    if t.nine_slice && !untouched && nine.is_none() {
-        return keep_open(app, t, preview, "Nine-Slice Transform needs a valid rectangle".into());
-    }
     let result = match t.session.commit() {
         TransformRequest::Apply(result) if !untouched => Some((result.rect, result.state, result.interpolation, result.warp)),
         TransformRequest::CloseUntouched => source_box_result,
@@ -149,8 +140,6 @@ pub fn commit(app: &mut PhotocraftApp) {
     let made = t.made;
     let r = if let Some(options) = &t.content_aware {
         crate::cas_transform::commit(app, &t, options)
-    } else if let Some(params) = nine {
-        app.run("layer.smartObjects.nineSlice", params)
     } else if let Some(w) = &warp {
         // The warp's bounds are the frame it was built over (a stored smart warp's, or Warp Text's).
         let mut p = json!({"layer": t.layer, "rect": w.bounds, "warp": w, "interpolation": interpolation});
@@ -188,6 +177,38 @@ pub fn commit(app: &mut PhotocraftApp) {
         Ok(v) if v.get("changed") == Some(&json!(false)) => {}
         Ok(_) => finish(app, document, LayerId(t.layer), made, true),
         Err(e) => keep_open(app, t, preview, e),
+    }
+}
+
+/// The dedicated command commits the actual nine-slice rectangle, not the generic transform
+/// result. A click with no size/position change is a true no-op and cannot erase the warp.
+fn commit_nine_slice(app: &mut PhotocraftApp, t: FreeTransform, mut preview: Option<OpenPreview>) {
+    if t.untouched() {
+        return;
+    }
+    let result = app
+        .session
+        .active()
+        .and_then(|st| st.doc.layer(LayerId(t.layer)))
+        .and_then(|layer| super::nine_slice::NineDrag::for_transform(&t, layer))
+        .and_then(|nine| nine.resize_current(t.session.quad()).map(|r| nine.params(t.layer, r)));
+    let Some(params) = result else {
+        let error = crate::layer_props_ui::nine_words("Nine-Slice Transform needs a valid rectangle.", "九宫变换无法应用：对象或变换框已变化。");
+        keep_open(app, t, preview, error.into());
+        return;
+    };
+    match app.run("layer.smartObjects.nineSlice", params) {
+        Ok(value) => {
+            if let Some(job) = value.get("job").and_then(serde_json::Value::as_u64)
+                && value.get("pending") == Some(&json!(true))
+                && let Some(pv) = preview.as_mut()
+            {
+                pv.committing = Some(JobId(job));
+                app.ui.transform = Some(t);
+                app.transform_preview = preview;
+            }
+        }
+        Err(error) => keep_open(app, t, preview, error),
     }
 }
 

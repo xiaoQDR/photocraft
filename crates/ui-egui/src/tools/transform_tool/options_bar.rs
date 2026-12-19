@@ -34,18 +34,47 @@ use crate::state::{SessionWarp, WarpGuideColor, WarpGuideOptions, WarpGuideShow}
 /// reports none.
 pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(t) = app.ui.transform.as_ref().filter(|t| t.nine_slice) {
-        let q = t.session.quad();
-        let size = format!("{:.0} × {:.0} px", q[1].x - q[0].x, q[3].y - q[0].y);
+        let state = *t.session.state();
+        let [a, b, _, d] = state.quad;
+        let (mut width, mut height) = ((b.x - a.x).round() as u32, (d.y - a.y).round() as u32);
         let words = crate::layer_props_ui::nine_words;
+        let applying = super::committing(app).is_some();
+        let dragging = t.session.dragging();
+        let nine =
+            app.session.active().and_then(|st| st.doc.layer(super::LayerId(t.layer))).and_then(|layer| super::nine_slice::NineDrag::for_transform(t, layer));
+        let mut resized = false;
+        let mut done = false;
+        let mut cancelled = false;
         ui.horizontal(|ui| {
             ui.label(words("Nine-Slice Transform", "九宫变换"));
-            ui.label(size);
-            if ui.button(words("Cancel", "取消")).clicked() {
-                cancel(app);
-            } else if ui.button(words("Done", "确定")).clicked() {
-                commit(app);
+            ui.add_enabled_ui(!applying && !dragging && nine.is_some(), |ui| {
+                resized |= ui.add(egui::DragValue::new(&mut width).range(1..=16_384).prefix(words("W: ", "宽 ")).suffix(" px")).changed();
+                resized |= ui.add(egui::DragValue::new(&mut height).range(1..=16_384).prefix(words("H: ", "高 ")).suffix(" px")).changed();
+            });
+            if applying {
+                ui.spinner();
             }
+            cancelled = ui.button(words("Cancel", "取消")).clicked();
+            done = ui.add_enabled(!applying && !dragging, egui::Button::new(words("Done", "确定"))).clicked();
         });
+        if resized
+            && let Some(nine) = nine
+            && let Some(t) = app.ui.transform.as_mut()
+        {
+            use craft::behavior::geometry::quad::BoxState;
+            use craft::behavior::kurbo::Rect;
+            use craft::behavior::{EditEvent, Mixed};
+            let bounds = Rect::new(a.x, a.y, a.x + f64::from(width), a.y + f64::from(height));
+            let next = nine.clamp_box(BoxState::from_rect(bounds));
+            let now = ui.input(|i| i.time);
+            t.session.apply(TransformEdit::Box(EditEvent::set(Mixed::Same(state), next, "Nine-Slice Size".into(), None)), now);
+            ui.ctx().request_repaint();
+        }
+        if cancelled {
+            cancel(app);
+        } else if done {
+            commit(app);
+        }
         return;
     }
     // The bar reads a copy of the session; its edits are applied to the open one after `show`.
