@@ -623,50 +623,10 @@ fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId,
     }
 }
 
-/// A compact, opt-in resize panel that leaves the original linked or embedded source alone.
-fn smart_nine_slice(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, smart: &photocraft_doc::SmartObject) {
-    const COMMAND: &str = "layer.smartObjects.nineSlice";
-    let stored = smart.warp.as_ref().and_then(photocraft_algo::nine_slice::placement_settings);
-    // A successful Ctrl+T resize changes this key, so the panel reflects the new dimensions
-    // instead of keeping a stale draft from before the drag.
-    let signature = stored.map(|(m, [w, h])| (m.left, m.right, m.top, m.bottom, (w * smart.transform.m[0]).to_bits(), (h * smart.transform.m[3]).to_bits()));
-    let key = ui.scope_id().with(("nine-slice", id.0, signature));
-    let size = smart
-        .source_size
-        .or_else(|| {
-            smart.cache.as_ref().map(|s| {
-                let b = s.content_bounds();
-                photocraft_geom::Size::new(b.width(), b.height())
-            })
-        })
-        .unwrap_or(photocraft_geom::Size::new(100, 100));
-    let mut values = ui.data(|d| d.get_temp::<[u32; 6]>(key)).unwrap_or_else(|| {
-        let [sx, _, _, sy, _, _] = smart.transform.m;
-        let px = |v: f64| (v.round() as u32).clamp(1, 16_384);
-        if let Some((margins, [w, h])) = stored {
-            [margins.left, margins.right, margins.top, margins.bottom, px(w * sx), px(h * sy)]
-        } else {
-            [0, 0, 0, 0, px(f64::from(size.width) * sx), px(f64::from(size.height) * sy)]
-        }
-    });
-    let enabled = app.ui.transform.is_none() && app.session.is_enabled(COMMAND);
-    let mut apply = false;
-    ui.collapsing(tl!("Nine-Slice Resize"), |ui| {
-        ui.label(tl!("Margins are in source pixels. Applying replaces an existing warp."));
-        for (i, label) in ["Left", "Right", "Top", "Bottom", "Target Width", "Target Height"].into_iter().enumerate() {
-            ui.horizontal(|ui| {
-                let text = ui.label(tl!(label));
-                ui.add(egui::DragValue::new(&mut values[i]).range(u32::from(i >= 4)..=16_384).suffix(" px")).labelled_by(text.id);
-            });
-        }
-        apply = ui.add_enabled(enabled, egui::Button::new(tl!("Apply Nine-Slice"))).clicked();
-    });
-    ui.data_mut(|d| d.insert_temp(key, values));
-    if apply {
-        let [left, right, top, bottom, width, height] = values;
-        run(app, COMMAND, json!({"layer": id.0, "left": left, "right": right, "top": top, "bottom": bottom, "width": width, "height": height}));
-    }
-}
+#[path = "nine_slice_guides.rs"]
+mod nine_slice_guides;
+pub(crate) use nine_slice_guides::{NineSliceDraft, show_nine_slice_guides};
+use nine_slice_guides::smart_nine_slice;
 
 /// The Align and Distribute section: the framework's align bar. The align commands are app commands
 /// that `crate::align_bar` states and runs, so the section only shows the bar.

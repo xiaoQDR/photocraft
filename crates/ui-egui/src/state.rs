@@ -474,6 +474,8 @@ pub struct UiState {
     /// automation; never restored.
     #[serde(default, skip_deserializing)]
     pub transform: Option<FreeTransform>,
+    #[serde(skip)]
+    pub(crate) nine_slice_draft: Option<crate::layer_props_ui::NineSliceDraft>,
     /// Temporary symmetry-axis editing, exposed to automation but never restored from settings.
     #[serde(default, skip_deserializing)]
     pub symmetry_transform: Option<crate::symmetry_ui::Transform>,
@@ -826,6 +828,7 @@ impl Default for UiState {
             layer_field_commit: None,
             cam_transform: None,
             transform: None,
+            nine_slice_draft: None,
             symmetry_transform: None,
             symmetry_unsupported_warned: false,
             layer_picker: None,

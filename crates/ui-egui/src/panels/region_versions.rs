@@ -262,6 +262,7 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 app.ui.transform.is_some(),
                 // A type layer's changed Free Transform box greys the Transform fields and shows its bounds (#20037).
                 crate::layer_props_ui::changed_type_box_key(app),
+                app.ui.nine_slice_draft,
             ),
         ),
         // Brush Settings' Transfer section follows the tool, and its Texture section picks from the library's patterns.
@@ -394,6 +395,7 @@ fn colours(app: &PhotocraftApp) -> [u32; 8] {
 fn previews(app: &PhotocraftApp) -> u64 {
     let shown = (
         crate::transform_tool::preview_ready(app),
+        app.ui.nine_slice_draft.filter(|draft| draft.guides_visible()),
         adjustment_preview(app),
         crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),

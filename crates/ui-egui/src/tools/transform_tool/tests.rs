@@ -621,6 +621,42 @@ fn free_transform_left_edge_reuses_nine_slice_and_undo_restores_one_smart_layer(
     assert_eq!(active_smart(&app).warp, before.warp);
 }
 
+/// Drive the same menu and physical canvas gestures as the interactive editor, rather than
+/// assigning a quad directly. A horizontal side drag must not scale the height.
+#[test]
+fn free_transform_nine_slice_drag_updates_the_box_and_commits() {
+    use crate::canvas::testing::{key, move_to, press, release, shown};
+    use egui::Modifiers;
+
+    let mut app = app_with_square(400, photocraft_geom::Rect::new(120, 120, 200, 200));
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("layer.smartObjects.nineSlice", json!({"left":16,"right":18,"top":14,"bottom":14,"width":130,"height":100})).unwrap();
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    app.ui.panels.context_task_bar = false;
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+    shown(&mut app);
+    let [left, top, right, bottom] = rect_of(open(&app));
+    let y = top + (bottom - top) * 0.35;
+    let from = [right, y];
+    let to = [right + 32., y];
+    let mods = Modifiers::NONE;
+    press(&mut app, from, mods);
+    move_to(&mut app, to, mods);
+    let live = open(&app).session.quad();
+    assert!((live[1].x - (right + 32.)).abs() <= 1.0, "right edge tracks the pointer before release: {live:?}");
+    assert!((live[0].x - left).abs() < 1e-6 && (live[3].y - bottom).abs() < 1e-6, "opposite edge and height stay fixed");
+    release(&mut app, to, mods);
+    key(&mut app, egui::Key::Enter, mods);
+    assert!(app.ui.transform.is_none());
+    let smart = active_smart(&app);
+    let (margins, target) = photocraft_algo::nine_slice::placement_settings(smart.warp.as_ref().unwrap()).unwrap();
+    assert_eq!([margins.left, margins.right, margins.top, margins.bottom], [16, 18, 14, 14]);
+    assert!((target[0] * smart.transform.m[0] - 162.).abs() <= 1.0);
+    assert!((target[1] * smart.transform.m[3] - 100.).abs() < 1e-6);
+}
+
 /// A commit the engine refuses (here a collapsed box; a result over the pixel budget, #3773, is
 /// refused the same way) shows the reason and keeps the box open, unchanged; picking another
 /// tool then ends it.

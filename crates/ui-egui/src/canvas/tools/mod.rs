@@ -637,6 +637,7 @@ impl Preflight<'_, '_> {
 /// What the canvas body reported for the host's pass of the same frame.
 #[derive(Default)]
 pub(crate) struct BodyShown {
+    pub(crate) nine_slice_drag: bool,
     /// The Crop tool's frame.
     pub(crate) crop: Option<CropShown>,
     /// The canvas snap supplied to the Rotate View Move stand-in.

@@ -3,8 +3,8 @@
 //! order, so [`show_in_canvas`] shows the preview first and the controls last.
 
 use craft::behavior::EditEvents;
-use craft::behavior::geometry::SnapLine;
 use craft::behavior::geometry::quad::{BoxPart, TransformMode};
+use craft::behavior::geometry::{ScaleRule, SnapLine};
 use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
 use craft::draw::ui::transform::{
@@ -49,8 +49,6 @@ pub(super) struct Shown {
     bend: Option<EditEvents<f64>>,
     /// A warp control has the pointer button down on it.
     busy: bool,
-    /// The preview's shapes, for the canvas's picture slot after the document ([`SessionShown::picture`]).
-    picture: Vec<egui::Shape>,
     /// The command picked in Warp's right-click menu ([`warp_menu`]), run once the pass's edits are applied.
     menu_command: Option<&'static str>,
 }
@@ -72,26 +70,25 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.sync(app.ui.transform.as_ref().and_then(|t| t.session.warp()));
     }
-    let shown = {
+    let (shown, nine) = {
         let (Some(t), Some(pv)) = (&app.ui.transform, &app.transform_preview) else { return SessionShown::default() };
         // A tab can switch after the frame's `end_if_left` check, while the old box still exists: the
         // document the box belongs to is the only one that shows its preview.
         if pv.doc.id != doc {
             return SessionShown::default();
         }
-        show_session(app, t, pv, ui, rect)
+        let nine = pv
+            .doc
+            .layer(LayerId(t.layer))
+            .filter(|_| !pv.clip.as_ref().is_some_and(|c| c.grouped()))
+            .and_then(|layer| super::nine_slice::NineDrag::for_transform(t, layer));
+        (show_session(app, t, pv, ui, rect, nine.is_some()), nine)
     };
-    let Shown { edits, snapped, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
+    let Shown { edits, snapped, apply, far_press, discard, mesh, picked, cylinder, bend, busy, menu_command } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
     }
-    let edits = if let Some(nine) = app.ui.transform.as_ref().and_then(|t| {
-        let layer = app.session.active()?.doc.layer(LayerId(t.layer))?;
-        if app.transform_preview.as_ref()?.clip.as_ref().is_some_and(|c| c.grouped()) {
-            return None;
-        }
-        super::nine_slice::NineDrag::for_transform(t, layer)
-    }) {
+    let edits = if let Some(nine) = nine {
         edits
             .into_iter()
             .map(|edit| match edit {
@@ -109,7 +106,13 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     let mut need_warp = false;
     if let Some(t) = app.ui.transform.as_mut() {
         let had_warp = t.session.warp().is_some();
+        let before = t.session.quad();
         need_warp = apply_edits(t, &edits, now);
+        if t.session.quad() != before {
+            // The controls painted their outline before emitting the edit. Draw again even if
+            // the pointer is now still, so the outline catches up with the live pixels.
+            ui.ctx().request_repaint();
+        }
         // The box's menu can switch Warp off: its texels come back as on [`begin::leave_warp`].
         begin::swap_texels_if_warp_left(app, had_warp);
     }
@@ -153,7 +156,10 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
     // A pass that ended the session (Cancel, or a commit that finished at once) hands back no picture: its moving
     // pixels would paint over the restored document. A commit still running in the background keeps the preview, and
     // with it the picture.
-    let picture = if app.transform_preview.is_some() { picture } else { Vec::new() };
+    let picture = match (&app.ui.transform, &app.transform_preview) {
+        (Some(t), Some(pv)) if pv.doc.id == doc => show_preview(app, t, pv, ui, rect),
+        _ => Vec::new(),
+    };
     SessionShown { shown: true, snapped, picture }
 }
 
@@ -174,8 +180,8 @@ pub(super) fn apply_edits(t: &mut FreeTransform, edits: &[TransformEdit<SessionW
 }
 
 /// The pass's shows, in paint order.
-fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect) -> Shown {
-    let mut out = Shown { picture: show_preview(app, t, pv, ui, rect), ..Shown::default() };
+fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &mut egui::Ui, rect: egui::Rect, is_nine_slice: bool) -> Shown {
+    let mut out = Shown::default();
     if pv.committing.is_some() {
         // The moving pixels stay without the box until the commit job lands.
         return out;
@@ -207,7 +213,12 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                 let app_rows = crate::canvas_tool_menu::transform_app_rows();
                 let rows: &[_] = if t.session.has_placement_menu() { &[] } else { &app_rows };
                 let show = |ui: &mut egui::Ui| {
-                    let overlay = TransformOverlay::new("Free Transform", &t.session, &settings);
+                    let mut overlay = TransformOverlay::new("Free Transform", &t.session, &settings);
+                    if is_nine_slice {
+                        // Layout frames resize independently, even if ordinary Free Transform
+                        // has the aspect link on. Give the entire edge a generous hit band.
+                        overlay = overlay.rules(t.session.box_rules(&settings).with_scale(ScaleRule::Free).with_edge_band(8.0));
+                    }
                     // Frame geometry uses this overlay too; keep its existing context-menu reach and rotate pointer.
                     // Free Transform's rotate pointer shows within 200 points of the box's upright screen
                     // bounds, at any distance with Ctrl or Shift held, and the arrow beyond (#19616).
